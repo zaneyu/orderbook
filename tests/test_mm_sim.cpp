@@ -484,6 +484,84 @@ TEST(param_strategy_qi_filter_and_join_limits) {
     CHECK_EQ(rig2.agent().orders[0].size() + rig2.agent().orders[1].size(), std::size_t{0});
 }
 
+TEST(param_strategy_qi_hysteresis_keeps_but_does_not_rejoin) {
+    // Ask side only. pull at QI > 0.5, join only at QI <= 0.2.
+    Stream s;
+    s.dir(7, "AAPL");
+    s.sys(10 * SEC, 'Q');
+    s.add(11 * SEC, 1, 'B', 50, P100);
+    s.add(11 * SEC, 3, 'S', 80, c(1));   // QI = -0.23: join the ask
+    s.add(12 * SEC, 2, 'B', 100, P100);  // QI = +0.30: keep (have an order)
+    s.add(13 * SEC, 4, 'B', 150, P100);  // QI = +0.58: pull
+    s.del(14 * SEC, 4);                  // QI = +0.30: no re-join
+    s.add(15 * SEC, 5, 'S', 10, c(2));   // (L1 unchanged; no decision)
+    Params p;
+    p.qi_pull = 0.5;
+    p.qi_join = 0.2;
+    ParamStrategy st(p);
+    Rig rig;
+    rig.add([&](const View& v) {
+        Quote q = st.decide(v);
+        q.px[0] = kNoPrice;
+        return q;
+    });
+    rig.feed(s);
+    CHECK_EQ(rig.agent().sum.n_new, std::uint64_t{1});
+    CHECK_EQ(rig.agent().sum.n_cancel, std::uint64_t{1});
+}
+
+TEST(param_strategy_qi_reduce_relaxes_inventory_reducing_side) {
+    // A sweep through our bid leaves us long 100 with QI = +0.33. qi_pull = 0.2 would pull
+    // the ask; qi_reduce = 0.5 keeps the inventory-reducing ask quoted.
+    auto run_with = [](double qi_reduce) {
+        Stream s;
+        s.dir(7, "AAPL");
+        s.sys(10 * SEC, 'Q');
+        s.add(11 * SEC, 1, 'B', 100, P100);
+        s.add(11 * SEC, 4, 'B', 10, c(-1));
+        s.add(11 * SEC, 5, 'B', 200, c(-2));
+        s.add(11 * SEC, 3, 'S', 100, c(1));  // QI = 0: quote both sides
+        s.exec(12 * SEC, 1, 100);
+        s.exec(12 * SEC, 4, 10);             // through our $100.00 bid: filled 100
+        s.add(13 * SEC, 6, 'S', 10, c(5));
+        Params p;
+        p.qi_pull = 0.2;
+        p.qi_reduce = qi_reduce;
+        auto st = std::make_shared<ParamStrategy>(p);
+        Rig rig;
+        rig.add([st](const View& v) { return st->decide(v); }, 0, /*cap=*/100);
+        rig.feed(s);
+        return rig.agent().sum;
+    };
+    const Summary with = run_with(0.5), without = run_with(NAN);
+    CHECK_EQ(with.buy_sh, std::uint64_t{100});
+    CHECK(with.live_s[1] > 500);    // ask kept until the end-of-day cancel
+    CHECK(without.live_s[1] < 5);   // ask pulled at the 12s decision
+}
+
+TEST(param_strategy_min_queue_and_window) {
+    Stream s;
+    setup(s);  // bid 150, ask 80
+    s.add(12 * SEC, 4, 'S', 10, c(2));
+    Params p;
+    p.min_q = 100;  // ask queue 80 < 100: no ask
+    p.t_from = 11 * SEC;
+    ParamStrategy st(p);
+    Rig rig;
+    rig.add([&](const View& v) { return st.decide(v); });
+    rig.feed(s);
+    CHECK_EQ(rig.agent().sum.n_new, std::uint64_t{1});
+    Params p2;
+    p2.t_to = 11 * SEC;  // window closed before the first decision
+    ParamStrategy st2(p2);
+    Rig rig2;
+    rig2.add([&](const View& v) { return st2.decide(v); });
+    Stream s2;
+    setup(s2);
+    rig2.feed(s2);
+    CHECK_EQ(rig2.agent().sum.n_new, std::uint64_t{0});
+}
+
 // ------------------------------------------------------------------ differential vs QueueSim
 
 namespace {

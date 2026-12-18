@@ -3,7 +3,8 @@
 // Runs every strategy spec in one replay. A spec is one line of `name key=value ...`:
 //   qty=100 cap=500 lat=0,5,50,500 (us; a list expands to one runner per latency)
 //   offset=0 keep=0 qi=2 edge=-1e9 skew=0 join=inf protect=0 near=0 tox_ms=0
-//   max_spread=inf flat_at=0          (see itch::mm::Params for meanings)
+//   max_spread=inf flat_at=0 qi_join=<qi> qi_reduce=<qi> min_q=0 from=HH:MM to=HH:MM
+//   (see itch::mm::Params for meanings)
 // Writes one summary row per (runner, symbol) and, for selected runners, every fill.
 //
 //   gunzip -c day.gz | ./mm_backtest --grid grid.txt --day 12302019 --out sum.csv -
@@ -80,6 +81,11 @@ void parse_spec(const std::string& line, std::vector<std::unique_ptr<Runner>>& o
         else if (k == "offset") p.offset = static_cast<int>(num(k, v));
         else if (k == "keep") p.keep_behind = static_cast<int>(num(k, v));
         else if (k == "qi") p.qi_pull = num(k, v);
+        else if (k == "qi_join") p.qi_join = num(k, v);
+        else if (k == "qi_reduce") p.qi_reduce = num(k, v);
+        else if (k == "min_q") p.min_q = to_u64(num(k, v));
+        else if (k == "from") p.t_from = parse_hhmm(v.c_str());
+        else if (k == "to") p.t_to = parse_hhmm(v.c_str());
         else if (k == "edge") p.edge_min = num(k, v);
         else if (k == "skew") p.skew = num(k, v);
         else if (k == "join") p.join_max = to_u64(num(k, v));
@@ -187,7 +193,7 @@ int main(int argc, char** argv) {
         std::fprintf(out,
                      "day,name,lat_us,symbol,n_new,n_cancel,n_reject,n_fills,buy_sh,sell_sh,take_sh,"
                      "spread,rebate,take_fee,take_cost,as_100ms,as_1s,as_10s,as_60s,inv_pnl,residual,"
-                     "net,sell_notional,live_bid_s,live_ask_s,max_inv,anomalies\n");
+                     "net,sell_notional,live_bid_s,live_ask_s,max_inv,anomalies,venue_exec_sh\n");
     struct Tot {
         double net = 0, spread = 0, rebate = 0, as1 = 0, fee = 0, tc = 0;
         std::uint64_t fills = 0;
@@ -209,7 +215,7 @@ int main(int argc, char** argv) {
         if (!out) continue;
         std::fprintf(out,
                      "%s,%s,%g,%s,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,"
-                     "%.4f,%.4f,%.4f,%.4f,%.4f,%.2f,%.1f,%.1f,%lld,%llu\n",
+                     "%.4f,%.4f,%.4f,%.4f,%.4f,%.2f,%.1f,%.1f,%lld,%llu,%llu\n",
                      day.c_str(), a.run->name.c_str(), a.run->latency_ns / 1000.0,
                      builder.name(a.book).c_str(), (unsigned long long)S.n_new,
                      (unsigned long long)S.n_cancel, (unsigned long long)S.n_reject,
@@ -217,7 +223,8 @@ int main(int argc, char** argv) {
                      (unsigned long long)S.sell_sh, (unsigned long long)S.take_sh, S.spread, S.rebate,
                      S.take_fee, S.take_cost, S.as[1], S.as[2], S.as[3], S.as[4], S.inv_pnl,
                      S.residual, S.net, S.sell_notional, S.live_s[0], S.live_s[1],
-                     (long long)S.max_inv, (unsigned long long)S.anomalies);
+                     (long long)S.max_inv, (unsigned long long)S.anomalies,
+                     (unsigned long long)sim.market(a.book).exec_sh);
     }
     if (out) std::fclose(out);
 

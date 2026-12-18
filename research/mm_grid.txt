@@ -1,0 +1,59 @@
+# Strategy grid for tools/mm_backtest (one spec per line; every line runs at each
+# latency given by --lat). Families: F1 naive, F2 queue-imbalance filter, F3 microprice
+# edge + inventory skew, F4 queue-position aware, F5 flow toxicity. qty=100 throughout.
+# ---- F1 naive: always join both touches
+naive_c200 cap=200
+naive_c500 cap=500
+naive_c1000 cap=1000
+naive_off1 cap=500 offset=1
+naive_keep1 cap=500 keep=1
+naive_ms1 cap=500 max_spread=1
+# ---- F2 QI filter: no bid when QI < -q, no ask when QI > q
+qi_0.0 cap=500 qi=0.0
+qi_0.2 cap=500 qi=0.2
+qi_0.4 cap=500 qi=0.4
+qi_0.6 cap=500 qi=0.6
+qi_0.8 cap=500 qi=0.8
+qi_0.4_keep1 cap=500 qi=0.4 keep=1
+qi_0.6_ms1 cap=500 qi=0.6 max_spread=1
+# ---- F3 microprice edge (ticks) + inventory skew (ticks per 100 sh)
+mp_e0.3 cap=500 edge=0.3
+mp_e0.5 cap=500 edge=0.5
+mp_e0.3_s0.2 cap=500 edge=0.3 skew=0.2
+mp_e0.3_s0.5 cap=500 edge=0.3 skew=0.5
+mp_e0.5_s0.2 cap=500 edge=0.5 skew=0.2
+mp_e0.0_s0.3 cap=500 edge=0.0 skew=0.3
+mp_e0.4_s0.2_keep1 cap=500 edge=0.4 skew=0.2 keep=1
+# ---- F4 queue-position aware: join limit; cancel near the front when unprotected
+q_join300 cap=500 join=300
+q_join1000 cap=500 join=1000
+q_prot0.3_n200 cap=500 protect=0.3 near=200
+q_prot0.5_n200 cap=500 protect=0.5 near=200
+q_prot0.3_n500 cap=500 protect=0.3 near=500
+q_prot0.5_n1000 cap=500 protect=0.5 near=1000
+q_prot0.5_n200_qi0.6 cap=500 protect=0.5 near=200 qi=0.6
+# ---- F5 flow toxicity: after a level on side s breaks, don't quote s for tox_ms
+tox_10 cap=500 tox_ms=10
+tox_100 cap=500 tox_ms=100
+tox_1000 cap=500 tox_ms=1000
+tox_100_qi0.6 cap=500 tox_ms=100 qi=0.6
+tox_100_prot0.5 cap=500 tox_ms=100 protect=0.5 near=200
+# ---- F6 extra: QI hysteresis (keep at qi, join only at qi_join), minimum own-side
+# L1 queue, time-of-day window, combinations
+x_qi0.6_j0.2 cap=500 qi=0.6 qi_join=0.2
+x_qi0.8_j0.3 cap=500 qi=0.8 qi_join=0.3
+x_qi0.6_j0.0 cap=500 qi=0.6 qi_join=0.0
+x_minq500 cap=500 min_q=500
+x_minq2000 cap=500 min_q=2000
+x_qi0.6_minq500 cap=500 qi=0.6 min_q=500
+x_qi0.6_mid cap=500 qi=0.6 from=10:00 to=15:30
+x_qi0.6_j0.2_e0_s0.2 cap=500 qi=0.6 qi_join=0.2 edge=0 skew=0.2
+x_qi0.6_j0.2_prot0.5 cap=500 qi=0.6 qi_join=0.2 protect=0.5 near=200
+x_qi0.6_j0.2_tox100 cap=500 qi=0.6 qi_join=0.2 tox_ms=100
+# ---- F7 inventory-aware QI filter (added after F2 showed positive 60 s mark-outs but
+# losses from inventory held beyond 60 s): looser threshold on the reducing side
+x_qi0.0_r0.6 cap=500 qi=0.0 qi_reduce=0.6
+x_qi0.0_r2 cap=500 qi=0.0 qi_reduce=2
+x_qi0.0_r0.6_c200 cap=200 qi=0.0 qi_reduce=0.6
+x_qi0.2_r0.8 cap=500 qi=0.2 qi_reduce=0.8
+x_qi0.0_c200 cap=200 qi=0.0

@@ -104,6 +104,7 @@ struct Market {
     // Last time a level on resting side s was emptied by an execution (a "break").
     std::array<std::uint64_t, 2> last_break = {0, 0};
     std::vector<std::pair<std::uint64_t, std::int64_t>> mids;  // (ts, mid2) on change
+    std::uint64_t exec_sh = 0;     // venue executed shares (E/C) in [t_start, t_stop)
     std::int64_t close_mid2 = -1;  // mid and spread at the first message >= t_close
     ob::Price close_spread = 1;
 
@@ -283,7 +284,10 @@ public:
         }
         // Market update AFTER the agents so fills see the pre-event mid / QI.
         const ob::OrderBook& bk = builder_->book(ev.book);
-        if (ev.kind == Event::Exec && bk.qty_at(ev.side, ev.price) == 0) mk.last_break[sx(ev.side)] = ev.ts;
+        if (ev.kind == Event::Exec) {
+            if (bk.qty_at(ev.side, ev.price) == 0) mk.last_break[sx(ev.side)] = ev.ts;
+            if (ev.ts >= cfg_.t_start && ev.ts < cfg_.t_stop) mk.exec_sh += ev.shares;
+        }
         refresh_l1(mk, bk, ev.ts);
         if (!dirty_book_[ev.book]) {
             dirty_book_[ev.book] = 1;
@@ -648,6 +652,10 @@ struct Params {
     int offset = 0;               // 0: join the best bid/ask; 1: one tick behind
     int keep_behind = 0;          // keep an order up to this many ticks behind target
     double qi_pull = 2.0;         // no bid when QI < -qi_pull, no ask when QI > qi_pull
+    double qi_join = NAN;         // hysteresis: a NEW order needs QI >= -qi_join (bid); NaN = qi_pull
+    double qi_reduce = NAN;       // threshold for the side that reduces |inventory|; NaN = as above
+    std::uint64_t min_q = 0;      // no quote on a side whose L1 queue is below min_q shares
+    std::uint64_t t_from = 0, t_to = std::numeric_limits<std::uint64_t>::max();  // own window
     double edge_min = -1e9;       // ticks: require fair - bid (ask - fair) >= edge_min
     double skew = 0.0;            // fair shift in ticks per `qty` of inventory
     std::uint64_t join_max = std::numeric_limits<std::uint64_t>::max();  // max shares ahead to join
@@ -668,16 +676,23 @@ public:
         const Market& m = v.mkt;
         if (!m.two_sided || m.ask <= m.bid) return q;
         if (m.ask - m.bid > p_.max_spread) return q;
+        if (v.ts < p_.t_from || v.ts >= p_.t_to) return q;
         const double fair = m.micro - p_.skew * static_cast<double>(v.inv) / v.qty;
         for (int s = 0; s < 2; ++s) {
-            if (s == 0 ? m.qi < -p_.qi_pull : m.qi > p_.qi_pull) continue;
             if (p_.tox_ns && m.last_break[s] && v.ts - m.last_break[s] < p_.tox_ns) continue;
+            if ((s == 0 ? m.bq : m.aq) < p_.min_q) continue;
             ob::Price px = (s == 0) ? m.bid - p_.offset : m.ask + p_.offset;
             const Working& w = v.w[s];
             if (w.any && w.price != px) {  // keep a slightly worse-priced order: it has priority
                 const int d = (s == 0) ? px - w.price : w.price - px;
                 if (d > 0 && d <= p_.keep_behind) px = w.price;
             }
+            const bool have = w.any && w.price == px;
+            const bool reduces = (s == 0) ? v.inv < 0 : v.inv > 0;
+            const double thr = (reduces && !std::isnan(p_.qi_reduce))     ? p_.qi_reduce
+                               : (have || std::isnan(p_.qi_join)) ? p_.qi_pull
+                                                                  : p_.qi_join;
+            if (s == 0 ? m.qi < -thr : m.qi > thr) continue;
             const double edge = (s == 0) ? fair - px : px - fair;
             if (edge < p_.edge_min) continue;
             if (w.any && w.price == px) {
