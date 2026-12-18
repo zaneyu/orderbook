@@ -92,6 +92,11 @@ struct Stream {
         Wire m; m.u8('E'); m.u16(7); m.u16(0); m.u48(ts); m.u64(ref); m.u32(shares); m.u64(1);
         put(m);
     }
+    void hidden(std::uint64_t ts, std::uint32_t shares, std::uint32_t price4) {
+        Wire m; m.u8('P'); m.u16(7); m.u16(0); m.u48(ts); m.u64(0); m.u8('B'); m.u32(shares);
+        m.str8("AAPL"); m.u32(price4); m.u64(2);
+        put(m);
+    }
     void replace(std::uint64_t ts, std::uint64_t orig, std::uint64_t nref,
                  std::uint32_t shares, std::uint32_t price4) {
         Wire m; m.u8('U'); m.u16(7); m.u16(0); m.u48(ts); m.u64(orig); m.u64(nref);
@@ -260,6 +265,226 @@ TEST(sampler_end_to_end_replace_is_one_transition) {
     CHECK_EQ(rows[0].n_events, 5u);  // 3 adds, 1 replace, 1 exec (directory: no book event)
     CHECK_EQ(rows[1].ofi, std::int64_t{-1});
     CHECK_EQ(rows[1].ask, 10000);
+}
+
+// ------------------------------------------------------- multi-level OFI (XGH)
+
+using Snap = FeatureSampler::Snap;
+Snap snap2(ob::Price b1, std::uint64_t qb1, ob::Price b2, std::uint64_t qb2, ob::Price a1,
+           std::uint64_t qa1, ob::Price a2, std::uint64_t qa2) {
+    Snap s;
+    s.has_bid = s.has_ask = true;
+    s.nb = s.na = 2;
+    s.bpx[0] = b1; s.bsz[0] = qb1; s.bpx[1] = b2; s.bsz[1] = qb2;
+    s.apx[0] = a1; s.asz[0] = qa1; s.apx[1] = a2; s.asz[1] = qa2;
+    return s;
+}
+
+TEST(mlofi_level2_by_hand) {
+    // level 2: bid 99x400 -> 99x250 (same px): +250-400 = -150;
+    //          ask 103x100 -> 104x700 (ask level-2 price up): +100 (old queue gone)
+    const Snap p = snap2(100, 500, 99, 400, 101, 300, 103, 100);
+    const Snap c = snap2(100, 500, 99, 250, 101, 300, 104, 700);
+    CHECK_EQ(FeatureSampler::mlofi_increment(p, c, 1), std::int64_t{-150 + 100});
+    // level 1 unchanged -> 0; level 3 absent on both -> 0
+    CHECK_EQ(FeatureSampler::mlofi_increment(p, c, 0), std::int64_t{0});
+    CHECK_EQ(FeatureSampler::mlofi_increment(p, c, 2), std::int64_t{0});
+    // level 2 bid price improves 99 -> 100 (old best 100 became level... any): +q_new
+    const Snap c2 = snap2(101, 10, 100, 500, 102, 300, 103, 100);
+    CHECK_EQ(FeatureSampler::mlofi_increment(p, c2, 1), std::int64_t{500 - 0});
+    // level 1 on the same transition: bid up (+10), ask up 101 -> 102 (+300)
+    CHECK_EQ(FeatureSampler::mlofi_increment(p, c2, 0), std::int64_t{10 + 300});
+}
+
+TEST(sampler_mlofi_level1_equals_cks_and_level2_tracks_depth) {
+    Rig r;
+    r.add(10 * MS, 1, Side::Buy, 100, 500);
+    r.add(11 * MS, 2, Side::Buy, 99, 300);    // level 2 appears: no prior level 2 -> 0
+    r.add(12 * MS, 3, Side::Sell, 101, 200);
+    r.add(13 * MS, 4, Side::Buy, 99, 50);     // level 2: 300 -> 350 : +50
+    r.exec(14 * MS, 1, Side::Buy, 100, 500, 0);  // bid 100 gone: L1 100x500 -> 99x350 : -500
+                                                 // L2 99x350 -> absent : 0
+    r.s.advance_to(101 * MS);
+    CHECK_EQ(r.rows.size(), std::size_t{1});
+    if (r.rows.empty()) return;
+    CHECK_EQ(r.rows[0].mlofi[0], r.rows[0].ofi);
+    CHECK_EQ(r.rows[0].ofi, std::int64_t{-500});
+    CHECK_EQ(r.rows[0].mlofi[1], std::int64_t{50});
+    CHECK_EQ(r.rows[0].bpx[0], 99);
+    CHECK_EQ(r.rows[0].bpx[1], -1);
+    CHECK_EQ(r.rows[0].apx[0], 101);
+}
+
+// ------------------------------------------------------- touch flows, aggressor runs
+
+TEST(sampler_touch_flow_decomposition) {
+    Rig r;
+    r.add(1 * MS, 1, Side::Buy, 100, 500);   // first bid: no prior bid -> counts as touch add
+    r.add(2 * MS, 2, Side::Sell, 102, 300);  // first ask: touch add 300
+    r.add(3 * MS, 3, Side::Buy, 100, 200);   // joins best bid: add_b +200
+    r.add(4 * MS, 4, Side::Buy, 99, 900);    // behind the touch: not counted
+    r.add(5 * MS, 5, Side::Buy, 101, 50);    // improves the bid: add_b +50
+    r.remove(6 * MS, 3, Side::Buy, 100, 200);  // 100 is no longer the best bid: not touch
+    r.remove(7 * MS, 5, Side::Buy, 101, 50);   // cancel at the touch: can_b +50
+    r.exec(8 * MS, 2, Side::Sell, 102, 100, 200);  // ask touch executed: exe_a +100
+    r.exec(9 * MS, 1, Side::Buy, 100, 120, 380);   // bid touch executed: exe_b +120
+    r.s.advance_to(101 * MS);
+    CHECK_EQ(r.rows.size(), std::size_t{1});
+    if (r.rows.empty()) return;
+    const auto& a = r.rows[0];
+    CHECK_EQ(a.add_b, std::uint64_t{500 + 200 + 50});
+    CHECK_EQ(a.add_a, std::uint64_t{300});
+    CHECK_EQ(a.can_b, std::uint64_t{50});
+    CHECK_EQ(a.can_a, std::uint64_t{0});
+    CHECK_EQ(a.exe_a, std::uint64_t{100});
+    CHECK_EQ(a.exe_b, std::uint64_t{120});
+}
+
+TEST(sampler_aggressor_runs) {
+    Rig r;
+    r.add(1 * MS, 1, Side::Sell, 101, 1000);
+    r.add(1 * MS, 2, Side::Buy, 100, 1000);
+    r.exec(10 * MS, 1, Side::Sell, 101, 10, 990);  // buyer #1 (first: no predecessor)
+    r.exec(10 * MS, 1, Side::Sell, 101, 10, 980);  // same ts, same sign: same aggressor
+    r.exec(20 * MS, 1, Side::Sell, 101, 10, 970);  // buyer #2: same sign as previous
+    r.exec(30 * MS, 2, Side::Buy, 100, 10, 990);   // seller: sign change
+    r.exec(30 * MS, 1, Side::Sell, 101, 10, 960);  // same ts, sign change: new aggressor
+    r.s.advance_to(101 * MS);
+    CHECK_EQ(r.rows.size(), std::size_t{1});
+    if (r.rows.empty()) return;
+    CHECK_EQ(r.rows[0].n_aggr, 4u);
+    CHECK_EQ(r.rows[0].n_aggr_same, 1u);
+    CHECK_EQ(r.rows[0].n_trades, 5u);
+}
+
+TEST(sampler_hidden_trades_signed_against_mid) {
+    Rig r;
+    r.add(1 * MS, 1, Side::Buy, 100, 100);   // bid $1.00
+    r.add(1 * MS, 2, Side::Sell, 101, 100);  // ask $1.01, mid $1.005
+    r.s.on_hidden_trade(0, 7, 10100, 2 * MS);  // at the ask: buyer
+    r.s.on_hidden_trade(0, 5, 10000, 3 * MS);  // at the bid: seller
+    r.s.on_hidden_trade(0, 3, 10050, 4 * MS);  // midpoint: unsigned
+    r.s.on_hidden_trade(0, 2, 10051, 5 * MS);  // above mid (sub-penny): buyer
+    r.s.advance_to(101 * MS);
+    CHECK_EQ(r.rows.size(), std::size_t{1});
+    if (r.rows.empty()) return;
+    CHECK_EQ(r.rows[0].hid_buy, std::uint64_t{9});
+    CHECK_EQ(r.rows[0].hid_sell, std::uint64_t{5});
+    CHECK_EQ(r.rows[0].hid_mid, std::uint64_t{3});
+    CHECK_EQ(r.rows[0].n_hidden, 4u);
+    CHECK_EQ(r.rows[0].n_trades, 0u);  // hidden fills are not displayed executions
+}
+
+TEST(builder_delivers_hidden_trades_to_sink) {
+    Stream st;
+    st.dir(7, "AAPL");
+    st.add(10 * MS, 1, 'B', 300, 1000000);  // bid $100.00
+    st.add(20 * MS, 2, 'S', 200, 1000200);  // ask $100.02, mid $100.01
+    st.hidden(30 * MS, 40, 1000200);        // at the ask: buyer
+    st.hidden(40 * MS, 60, 1000100);        // at the mid: unsigned
+
+    BookBuilder::Config cfg;
+    cfg.symbols = {"AAPL"};
+    cfg.reserve_orders = 1 << 10;
+    BookBuilder b(cfg);
+    std::vector<FeatureSampler::Row> rows;
+    FeatureSampler s({100 * MS, 0, 100 * MS}, {&b.book(0)},
+                     [&](const FeatureSampler::Row& r) { rows.push_back(r); });
+    b.set_sink(&s);
+    std::FILE* f = fmemopen(st.bytes.data(), st.bytes.size(), "rb");
+    Reader rd(f);
+    MsgView m;
+    std::uint64_t ts = 0;
+    while (rd.next(m)) {
+        if (message_ts(m, ts)) s.advance_to(ts);
+        b.apply(m);
+        s.end_message();
+    }
+    std::fclose(f);
+    s.flush();
+    CHECK_EQ(rows.size(), std::size_t{1});
+    if (rows.empty()) return;
+    CHECK_EQ(rows[0].hid_buy, std::uint64_t{40});
+    CHECK_EQ(rows[0].hid_mid, std::uint64_t{60});
+    CHECK_EQ(rows[0].n_hidden, 2u);
+    CHECK_EQ(rows[0].n_events, 2u);  // P has no book effect
+}
+
+// ------------------------------------------------------- probes (latency snapshots)
+
+TEST(grid_probe_sees_events_up_to_T_plus_offset_only) {
+    constexpr std::uint64_t US = 1000;
+    Rig r;
+    r.s.set_probes({50 * US, 1000 * US});
+    r.add(10 * MS, 1, Side::Buy, 100, 100);
+    r.add(10 * MS, 2, Side::Sell, 101, 100);
+    r.add(100 * MS + 30 * US, 3, Side::Buy, 100, 5);    // inside the 50 us probe
+    r.add(100 * MS + 50 * US, 4, Side::Buy, 100, 7);    // exactly at T+50us: included
+    CHECK_EQ(r.rows.size(), std::size_t{0});            // row waits for its probes
+    r.add(100 * MS + 51 * US, 5, Side::Buy, 100, 11);   // after: only in the 1 ms probe
+    r.add(100 * MS + 2000 * US, 6, Side::Buy, 100, 13); // after both probes
+    CHECK_EQ(r.rows.size(), std::size_t{1});
+    if (r.rows.empty()) return;
+    const auto& a = r.rows[0];
+    CHECK_EQ(a.ts, 100 * MS);
+    CHECK_EQ(a.bsz[0], std::uint64_t{100});
+    CHECK_EQ(a.n_probes, 2);
+    CHECK_EQ(a.probe[0].bsz[0], std::uint64_t{112});
+    CHECK_EQ(a.probe[1].bsz[0], std::uint64_t{123});
+    CHECK_EQ(a.probe[1].apx[0], 101);
+    CHECK_EQ(a.probe[1].bpx[0], 100);
+}
+
+// ------------------------------------------------------- event-time QI triggers
+
+TEST(qi_bucket_by_hand) {
+    Snap s = snap2(100, 800, 99, 1, 101, 200, 102, 1);  // QI = 0.6 exactly
+    CHECK_EQ(FeatureSampler::qi_bucket(s, 6), 6);
+    CHECK_EQ(FeatureSampler::qi_bucket(s, 7), 0);
+    s.bsz[0] = 100; s.asz[0] = 900;                     // QI = -0.8
+    CHECK_EQ(FeatureSampler::qi_bucket(s, 6), -8);
+    s.asz[0] = 899;                                     // |QI| = 799/999 < 0.8
+    CHECK_EQ(FeatureSampler::qi_bucket(s, 6), -7);
+    s.apx[0] = 102;                                     // two-tick spread: never
+    CHECK_EQ(FeatureSampler::qi_bucket(s, 6), 0);
+}
+
+TEST(triggers_fire_on_upward_crossings_with_probes) {
+    Rig r;
+    std::vector<FeatureSampler::Trigger> trig;
+    FeatureSampler::TriggerConfig tc;
+    tc.min_bucket = 6;
+    tc.offsets = {0, 1 * MS};
+    r.s.enable_triggers(tc, [&](const FeatureSampler::Trigger& t) { trig.push_back(t); });
+    r.add(10 * MS, 1, Side::Buy, 100, 500);
+    r.add(10 * MS, 2, Side::Sell, 101, 500);    // QI 0: nothing
+    r.add(20 * MS, 3, Side::Buy, 100, 1500);    // 2000 vs 500: QI 0.6 -> trigger s=6
+    r.add(20 * MS, 4, Side::Buy, 100, 1000);    // same ts: 3000 vs 500 = 0.714 -> s=7, fresh
+    r.add(30 * MS, 5, Side::Buy, 100, 1);       // still bucket 7: no trigger
+    r.remove(40 * MS, 4, Side::Buy, 100, 1000); // 2001 vs 500 -> 6: down, no trigger
+    r.add(50 * MS, 6, Side::Buy, 100, 1999);    // 4000 vs 500 = 0.777 -> 7 again: trigger
+    r.add(60 * MS, 7, Side::Sell, 101, 20000);  // QI -> -0.67: sign flip, s=-6
+    r.add(70 * MS, 8, Side::Sell, 102, 5);      // depth behind the touch: bucket unchanged
+    r.s.flush();
+    CHECK_EQ(trig.size(), std::size_t{4});
+    if (trig.size() != 4) return;
+    CHECK_EQ(trig[0].s, 6);
+    CHECK_EQ(trig[0].prev_s, 0);
+    CHECK_EQ(trig[0].ts, 20 * MS);
+    CHECK_EQ(trig[0].now.bsz[0], std::uint64_t{2000});
+    // offset 0 fires at the first message stamped AFTER the trigger: it includes the
+    // second same-timestamp add
+    CHECK_EQ(trig[0].probe[0].bsz[0], std::uint64_t{3000});
+    CHECK_EQ(trig[0].probe[1].bsz[0], std::uint64_t{3000});  // 21 ms: before the 30 ms add
+    CHECK_EQ(trig[1].s, 7);
+    CHECK_EQ(trig[1].prev_s, 6);
+    CHECK_EQ(trig[2].s, 7);
+    CHECK_EQ(trig[2].prev_s, 6);
+    CHECK_EQ(trig[2].ts, 50 * MS);
+    CHECK_EQ(trig[3].s, -6);
+    CHECK_EQ(trig[3].prev_s, 7);
+    CHECK_EQ(trig[3].probe[1].apx[1], -1);  // 61 ms probe: the 70 ms level-2 ask is later
+    CHECK_EQ(trig[3].probe[1].asz[0], std::uint64_t{20500});
 }
 
 int main() { return tf::run(); }

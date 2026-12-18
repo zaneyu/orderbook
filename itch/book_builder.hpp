@@ -76,6 +76,11 @@ public:
 
     struct Sink {  // queue-position simulator hooks in here
         virtual void on_event(const Event&) {}
+        // 'P' (execution against non-displayed liquidity) on a tracked book. No book
+        // effect. NASDAQ fills the P side field with 'B' on every message (checked on
+        // 2019-12-30), so the aggressor side must be inferred from the price.
+        virtual void on_hidden_trade(std::uint16_t /*book*/, std::uint32_t /*shares*/,
+                                     std::uint32_t /*price4*/, std::uint64_t /*ts*/) {}
         virtual ~Sink() = default;
     };
 
@@ -246,7 +251,12 @@ public:
             case 'P': {
                 const auto h = decode_hidden_trade(m.p);
                 ts_ = h.ts;
-                if (locate_to_book_[h.locate] >= 0) ++stats_.hidden_trades;
+                if (locate_to_book_[h.locate] >= 0) {
+                    ++stats_.hidden_trades;
+                    if (sink_)
+                        sink_->on_hidden_trade(static_cast<std::uint16_t>(locate_to_book_[h.locate]),
+                                               h.shares, h.price4, h.ts);
+                }
                 break;
             }
             default:
