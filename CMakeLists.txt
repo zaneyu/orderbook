@@ -15,7 +15,7 @@ target_include_directories(orderbook INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/inclu
 enable_testing()
 
 # Each test is a standalone binary using the tiny zero-dep framework in tests/.
-foreach(t test_orderbook test_occupancy test_flat_id_map test_alloc_audit test_itch test_features)
+foreach(t test_orderbook test_occupancy test_flat_id_map test_alloc_audit test_itch test_features test_mm_sim)
   add_executable(${t} tests/${t}.cpp)
   target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests
                                           ${CMAKE_CURRENT_SOURCE_DIR})
@@ -29,7 +29,7 @@ target_link_libraries(ob_bench PRIVATE orderbook)
 target_compile_options(ob_bench PRIVATE -O3)
 
 # ITCH replay + queue-position simulator over real TotalView-ITCH 5.0 days.
-foreach(t itch_replay queue_sim features)
+foreach(t itch_replay queue_sim features mm_backtest)
   add_executable(${t} tools/${t}.cpp)
   target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(${t} PRIVATE orderbook)

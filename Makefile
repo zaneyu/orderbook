@@ -2,7 +2,7 @@ CXX ?= c++
 STD  := -std=c++20
 WARN := -Wall -Wextra -Wpedantic -Werror
 INC  := -Iinclude -Itests -I.
-TESTS := test_orderbook test_occupancy test_flat_id_map test_alloc_audit test_itch test_features
+TESTS := test_orderbook test_occupancy test_flat_id_map test_alloc_audit test_itch test_features test_mm_sim
 
 .PHONY: all test bench tools asan clean
 all: test
@@ -12,6 +12,7 @@ tools:
 	$(CXX) $(STD) $(WARN) -O3 -DNDEBUG $(INC) tools/itch_replay.cpp -o itch_replay
 	$(CXX) $(STD) $(WARN) -O3 -DNDEBUG $(INC) tools/queue_sim.cpp -o queue_sim
 	$(CXX) $(STD) $(WARN) -O3 -DNDEBUG $(INC) tools/features.cpp -o features
+	$(CXX) $(STD) $(WARN) -O3 -DNDEBUG $(INC) tools/mm_backtest.cpp -o mm_backtest
 
 test:
 	@for t in $(TESTS); do \
@@ -32,4 +33,4 @@ asan:
 	./ob_asan
 
 clean:
-	rm -f ob_bench ob_asan itch_replay queue_sim features $(TESTS)
+	rm -f ob_bench ob_asan itch_replay queue_sim features mm_backtest $(TESTS)

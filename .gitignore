@@ -23,6 +23,8 @@ queue_sim
 /test_itch
 /test_features
 features
+/test_mm_sim
+mm_backtest
 
 # research: venv and generated tables (figures are committed; feature CSVs live outside the repo)
 research/.venv/
