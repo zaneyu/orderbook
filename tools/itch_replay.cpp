@@ -112,7 +112,8 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(s.out_of_band),
                 static_cast<unsigned long long>(s.ignored_events));
 
-    std::printf("\nfront-of-queue fidelity (regular hours, uncrossed book):\n");
+    std::printf("\nfront-of-queue fidelity (regular hours, uncrossed book%s):\n",
+                match_mode ? ": not populated in match mode, where E runs are checked by the matching path below" : "");
     std::printf("  clean levels (steady state, no released orders): %llu executions,"
                 " %.4f%% hit the head of our best-price FIFO exactly\n",
                 static_cast<unsigned long long>(s.e_clean),
