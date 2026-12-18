@@ -100,6 +100,9 @@ struct OrderExec {
 inline OrderExec decode_exec(const std::uint8_t* p) {  // 'E'; 'C' shares the prefix
     return {be16(p + 1), be48(p + 5), be64(p + 11), be32(p + 19)};
 }
+// Match number ('E' and 'C', offset 23): the venue numbers each fill; the fills of one
+// aggressive order are consecutive.
+inline std::uint64_t exec_match_number(const std::uint8_t* p) { return be64(p + 23); }
 // 'C' extras: printable flag + execution price (book effect is identical to 'E').
 inline bool exec_c_printable(const std::uint8_t* p) { return p[31] == 'Y'; }
 

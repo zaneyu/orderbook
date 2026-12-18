@@ -5,6 +5,8 @@
 //
 //   gunzip -c 12302019.NASDAQ_ITCH50.gz | ./itch_replay --symbols AAPL,MSFT,SPY -
 //   ./itch_replay day.itch                 (uncompressed file)
+//   ./itch_replay --match-mode -           (also validate the matching path, see
+//                                           itch/book_builder.hpp)
 //
 #include <chrono>
 #include <cstdio>
@@ -36,7 +38,7 @@ const char* kDefaultSymbols = "AAPL,MSFT,INTC,AMD,NVDA,TSLA,CSCO,QQQ,SPY,FB";
 
 void usage() {
     std::fprintf(stderr,
-                 "usage: itch_replay [--symbols A,B,C] <file | ->\n"
+                 "usage: itch_replay [--symbols A,B,C] [--match-mode] <file | ->\n"
                  "  default symbols: %s\n",
                  kDefaultSymbols);
 }
@@ -50,9 +52,12 @@ double pct(std::uint64_t num, std::uint64_t den) {
 int main(int argc, char** argv) {
     const char* symbols = kDefaultSymbols;
     const char* path = nullptr;
+    bool match_mode = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--symbols") == 0 && i + 1 < argc) {
             symbols = argv[++i];
+        } else if (std::strcmp(argv[i], "--match-mode") == 0) {
+            match_mode = true;
         } else if (argv[i][0] == '-' && argv[i][1] != '\0') {
             usage();
             return 2;
@@ -73,12 +78,14 @@ int main(int argc, char** argv) {
 
     itch::BookBuilder::Config cfg;
     cfg.symbols = split_symbols(symbols);
+    cfg.match_mode = match_mode;
     itch::BookBuilder builder(std::move(cfg));
     itch::Reader reader(f);
 
     const auto t0 = std::chrono::steady_clock::now();
     itch::MsgView m;
     while (reader.next(m)) builder.apply(m);
+    builder.finish();
     const auto t1 = std::chrono::steady_clock::now();
     const double secs = std::chrono::duration<double>(t1 - t0).count();
 
@@ -124,6 +131,37 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(s.e_miss_second),
                 static_cast<unsigned long long>(s.e_miss_deeper),
                 static_cast<unsigned long long>(s.e_crossed));
+
+    if (match_mode) {
+        std::printf("\nmatching path (each aggressor's run of visible fills replayed as add_ioc):\n");
+        std::printf("  groups %llu   validated %llu (%llu multi-fill, longest %llu)   fills compared %llu"
+                    "   (crossed-book groups applied as decreases: %llu)\n",
+                    static_cast<unsigned long long>(s.m_groups),
+                    static_cast<unsigned long long>(s.m_validated),
+                    static_cast<unsigned long long>(s.m_multi),
+                    static_cast<unsigned long long>(s.m_max_fills),
+                    static_cast<unsigned long long>(s.m_fills),
+                    static_cast<unsigned long long>(s.m_crossed));
+        std::printf("  exact match, clean levels:  %llu / %llu = %.4f%%\n",
+                    static_cast<unsigned long long>(s.m_clean_exact),
+                    static_cast<unsigned long long>(s.m_clean), pct(s.m_clean_exact, s.m_clean));
+        std::printf("  exact match, steady state:  %llu / %llu = %.4f%%\n",
+                    static_cast<unsigned long long>(s.m_steady_exact),
+                    static_cast<unsigned long long>(s.m_steady), pct(s.m_steady_exact, s.m_steady));
+        std::printf("  exact match, unfiltered:    %llu / %llu = %.4f%%\n",
+                    static_cast<unsigned long long>(s.m_exact),
+                    static_cast<unsigned long long>(s.m_validated), pct(s.m_exact, s.m_validated));
+        std::printf("  mismatches: wrong maker %llu   wrong qty %llu   wrong price %llu   extra fill %llu"
+                    "   missing fill %llu\n",
+                    static_cast<unsigned long long>(s.m_wrong_maker),
+                    static_cast<unsigned long long>(s.m_wrong_qty),
+                    static_cast<unsigned long long>(s.m_wrong_price),
+                    static_cast<unsigned long long>(s.m_extra_fill),
+                    static_cast<unsigned long long>(s.m_missing_fill));
+        std::printf("  state != decrease path after an exact group: %llu   levels resynced: %llu groups\n",
+                    static_cast<unsigned long long>(s.m_state_mismatch),
+                    static_cast<unsigned long long>(s.m_resyncs));
+    }
 
     std::printf("\nend of stream: %zu orders still resting across books\n", builder.tracked_orders());
     for (std::size_t i = 0; i < builder.num_books(); ++i) {

@@ -157,6 +157,24 @@ old-vintage order refs prove it), which public ITCH does not expose — levels h
 one are excluded ("clean levels") via a per-book ref watermark. Including even those
 unreconstructible levels, fidelity is still 99.32% steady-state.
 
+**Matching path** (`./itch_replay --match-mode -`). The checks above apply executions as
+decreases, so they never run `match()`. Match mode does: ITCH prints one `E` per maker an
+aggressive order hits, back-to-back with one timestamp and consecutive match numbers
+(on this day every same-timestamp, same-side `E` continuation has match number +1 and no
+message in between). Each such run is replayed into the engine as
+`add_ioc(opposite side, worst price in the run, total visible qty)`, and the emitted
+`Trade`s must equal the venue's fills exactly: maker ref, quantity, price, order. Any
+other message (incl. `C`, `P`, `D`) ends a run. After each run, every touched level's FIFO
+is compared with the decrease-path result; on a mismatch, those levels are rebuilt from
+the venue's state so the error does not carry into later runs. Same day:
+
+- **181,353 aggressor runs, 301,420 fills compared** (56,442 multi-fill runs, longest 265).
+- **Clean levels: 173,618 / 173,618 runs exact (100%).** Unfiltered: 180,872 / 181,353
+  (99.73%). All 481 misses are `wrong maker` on levels holding a released order, where the
+  venue filled an older-ref (earlier-entry) order ahead of our head. No wrong-qty,
+  wrong-price, extra or missing fills. Book state after each exact run matched the
+  decrease path every time. Full replay in match mode: ~22 s, ~12M msgs/s.
+
 ## Queue-position simulator: P(fill) from real L3 flow
 
 `./queue_sim` rides the same replay: at a fixed market-time cadence it inserts a
@@ -263,7 +281,7 @@ tests/              test_orderbook.cpp   differential fuzz + unit scenarios
                     test_occupancy.cpp   bitmap vs brute force
                     test_flat_id_map.cpp map vs unordered_map
                     test_alloc_audit.cpp the engine's allocation envelope
-                    test_itch.cpp        parser / builder / queue-sim scenarios
+                    test_itch.cpp        parser / builder / match-mode / queue-sim scenarios
                     reference_book.hpp   naive oracle (std::map/deque)
                     framework.hpp        tiny zero-dep test harness
 bench/              bench.cpp         rest / cancel / match / sweep / mixed + percentiles

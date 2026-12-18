@@ -53,9 +53,10 @@ struct Stream {
         m.u8(static_cast<std::uint8_t>(side)); m.u32(shares); m.str8(stock); m.u32(price4);
         put(m);
     }
-    void exec(std::uint16_t locate, std::uint64_t ts, std::uint64_t ref, std::uint32_t shares) {
+    void exec(std::uint16_t locate, std::uint64_t ts, std::uint64_t ref, std::uint32_t shares,
+              std::uint64_t match = 777) {
         Wire m; m.u8('E'); m.u16(locate); m.u16(0); m.u48(ts); m.u64(ref);
-        m.u32(shares); m.u64(777);  // match number
+        m.u32(shares); m.u64(match);
         put(m);
     }
     void cancel(std::uint16_t locate, std::uint64_t ts, std::uint64_t ref, std::uint32_t shares) {
@@ -87,6 +88,7 @@ void run(const Stream& s, BookBuilder& b) {
     Reader r(f);
     MsgView m;
     while (r.next(m)) b.apply(m);
+    b.finish();
     std::fclose(f);
 }
 
@@ -254,6 +256,190 @@ TEST(builder_counts_genuine_unknown_refs) {
     BookBuilder b(one_symbol());
     run(s, b);
     CHECK_EQ(b.stats().unknown_ref, std::uint64_t{1});
+}
+
+// -------------------------------------------------------------- matching-path mode
+
+namespace {
+
+BookBuilder::Config match_cfg() {
+    auto c = one_symbol();
+    c.match_mode = true;
+    return c;
+}
+
+// Asks: 100.01 [ref1 100, ref2 50], 100.02 [ref3 200]; a bid at 99.99 keeps it uncrossed.
+// Market opened long enough ago that groups are "steady" (and no released orders: clean).
+void setup_asks(Stream& s) {
+    s.dir(7, "AAPL");
+    s.sys(1 * SEC, 'Q');
+    s.add(7, 2 * SEC, 1, 'S', 100, "AAPL", 1000100);
+    s.add(7, 2 * SEC, 2, 'S', 50, "AAPL", 1000100);
+    s.add(7, 2 * SEC, 3, 'S', 200, "AAPL", 1000200);
+    s.add(7, 2 * SEC, 4, 'B', 100, "AAPL", 999900);
+}
+
+constexpr std::uint64_t LATE = 600 * SEC;  // past the 5-minute open window
+
+// The per-order FIFO at one level, for state comparisons.
+std::vector<std::pair<ob::OrderId, ob::Qty>> fifo(const ob::OrderBook& b, ob::Side s, ob::Price p) {
+    std::vector<std::pair<ob::OrderId, ob::Qty>> v;
+    b.for_orders(s, p, [&](ob::OrderId id, ob::Qty q) { v.emplace_back(id, q); });
+    return v;
+}
+
+}  // namespace
+
+TEST(match_mode_multi_level_sweep_matches_venue) {
+    Stream s;
+    setup_asks(s);
+    // One buyer sweeps 100.01 entirely and 30 of ref3 at 100.02 (partial fill of the
+    // last maker): three E's, same ts, consecutive match numbers.
+    s.exec(7, LATE, 1, 100, 10);
+    s.exec(7, LATE, 2, 50, 11);
+    s.exec(7, LATE, 3, 30, 12);
+    BookBuilder b(match_cfg());
+    run(s, b);
+    const auto& st = b.stats();
+    CHECK_EQ(st.m_groups, std::uint64_t{1});
+    CHECK_EQ(st.m_validated, std::uint64_t{1});
+    CHECK_EQ(st.m_multi, std::uint64_t{1});
+    CHECK_EQ(st.m_fills, std::uint64_t{3});
+    CHECK_EQ(st.m_exact, std::uint64_t{1});
+    CHECK_EQ(st.m_clean, std::uint64_t{1});
+    CHECK_EQ(st.m_clean_exact, std::uint64_t{1});
+    CHECK_EQ(st.m_state_mismatch, std::uint64_t{0});
+    CHECK_EQ(st.m_resyncs, std::uint64_t{0});
+    CHECK_EQ(st.execs, std::uint64_t{3});
+    const auto& bk = b.book(0);
+    CHECK_EQ(bk.best_ask(), ob::Price{10002});
+    CHECK(fifo(bk, ob::Side::Sell, 10002) == (std::vector<std::pair<ob::OrderId, ob::Qty>>{{3, 170}}));
+    CHECK_EQ(bk.resting_orders(), std::size_t{2});
+}
+
+TEST(match_mode_partial_fill_of_last_maker_at_one_level) {
+    Stream s;
+    setup_asks(s);
+    s.exec(7, LATE, 1, 100, 10);
+    s.exec(7, LATE, 2, 20, 11);  // ref2 keeps 30 and its place at the head
+    BookBuilder b(match_cfg());
+    run(s, b);
+    CHECK_EQ(b.stats().m_exact, std::uint64_t{1});
+    CHECK_EQ(b.stats().m_resyncs, std::uint64_t{0});
+    CHECK(fifo(b.book(0), ob::Side::Sell, 10001) ==
+          (std::vector<std::pair<ob::OrderId, ob::Qty>>{{2, 30}}));
+}
+
+TEST(match_mode_flags_wrong_priority_and_resyncs) {
+    // Positive control: the venue fills ref2 BEFORE ref1 at the same price — not what
+    // price-time priority over our book gives. The check must fail, then resync so the
+    // next aggressor is validated against venue truth (no cascade).
+    Stream s;
+    setup_asks(s);
+    s.exec(7, LATE, 2, 50, 10);
+    s.exec(7, LATE, 1, 40, 11);
+    s.exec(7, LATE + SEC, 1, 60, 12);  // next aggressor: ref1 is genuinely at the head now
+    BookBuilder b(match_cfg());
+    run(s, b);
+    const auto& st = b.stats();
+    CHECK_EQ(st.m_validated, std::uint64_t{2});
+    CHECK_EQ(st.m_wrong_maker, std::uint64_t{1});
+    CHECK_EQ(st.m_exact, std::uint64_t{1});  // the second group, after resync
+    CHECK_EQ(st.m_resyncs, std::uint64_t{1});
+    const auto& bk = b.book(0);
+    CHECK_EQ(bk.qty_at(ob::Side::Sell, 10001), std::uint64_t{0});
+    CHECK_EQ(bk.best_ask(), ob::Price{10002});
+}
+
+TEST(match_mode_flags_wrong_qty) {
+    // Venue takes 60 of ref1 then 10 of ref2: impossible under FIFO (ref1 had 100).
+    Stream s;
+    setup_asks(s);
+    s.exec(7, LATE, 1, 60, 10);
+    s.exec(7, LATE, 2, 10, 11);
+    BookBuilder b(match_cfg());
+    run(s, b);
+    CHECK_EQ(b.stats().m_wrong_qty, std::uint64_t{1});
+    CHECK_EQ(b.stats().m_exact, std::uint64_t{0});
+    // resynced to venue truth: ref1 40, ref2 40, FIFO order kept
+    CHECK(fifo(b.book(0), ob::Side::Sell, 10001) ==
+          (std::vector<std::pair<ob::OrderId, ob::Qty>>{{1, 40}, {2, 40}}));
+}
+
+TEST(match_mode_flags_skipped_level) {
+    // Venue hits ref3 at 100.02 while 100.01 still holds liquidity: a trade-through
+    // our engine would never do. First divergence is the maker.
+    Stream s;
+    setup_asks(s);
+    s.exec(7, LATE, 3, 50, 10);
+    BookBuilder b(match_cfg());
+    run(s, b);
+    CHECK_EQ(b.stats().m_wrong_maker, std::uint64_t{1});
+    CHECK_EQ(b.book(0).qty_at(ob::Side::Sell, 10001), std::uint64_t{150});  // restored
+    CHECK_EQ(b.book(0).qty_at(ob::Side::Sell, 10002), std::uint64_t{150});
+}
+
+TEST(match_mode_groups_break_on_c_interleave_ts_and_match_gap) {
+    Stream s;
+    setup_asks(s);
+    s.add(7, 2 * SEC, 5, 'S', 100, "AAPL", 1000300);
+    s.add(7, 2 * SEC, 6, 'S', 100, "AAPL", 1000300);
+    s.exec(7, LATE, 1, 10, 10);
+    s.exec_c(7, LATE, 1, 10, 1000050);       // 'C' ends the group, applied as decrease
+    s.exec(7, LATE, 1, 10, 13);              // new group
+    s.add(7, LATE, 9, 'B', 10, "AAPL", 999800);  // interleaved message
+    s.exec(7, LATE, 1, 10, 14);              // new group despite match +1 and same ts
+    s.exec(7, LATE + 1, 1, 10, 15);          // new group: different ts
+    s.exec(7, LATE + 1, 1, 10, 17);          // new group: match number gap
+    s.exec(7, LATE + 1, 5, 10, 18);          // continues the previous group
+    BookBuilder b(match_cfg());
+    run(s, b);
+    const auto& st = b.stats();
+    CHECK_EQ(st.c_execs, std::uint64_t{1});
+    // groups: [1] [1] [1] [1] [1, 5]. The last is one aggressor that left ref1's other
+    // 30 and jumped to ref5 at 100.03: our engine fills 20 from ref1 -> flagged (qty).
+    CHECK_EQ(st.m_groups, std::uint64_t{5});
+    CHECK_EQ(st.m_exact, std::uint64_t{4});
+    CHECK_EQ(st.m_wrong_qty, std::uint64_t{1});
+}
+
+TEST(match_mode_preopen_execs_use_decrease_path) {
+    Stream s;
+    s.dir(7, "AAPL");
+    s.add(7, 1 * SEC, 1, 'S', 100, "AAPL", 1000100);
+    s.exec(7, 2 * SEC, 1, 40, 10);  // before 'Q': not a continuous-trading aggressor
+    BookBuilder b(match_cfg());
+    run(s, b);
+    CHECK_EQ(b.stats().m_groups, std::uint64_t{0});
+    CHECK_EQ(b.stats().execs, std::uint64_t{1});
+    CHECK_EQ(b.book(0).qty_at(ob::Side::Sell, 10001), std::uint64_t{60});
+}
+
+TEST(match_mode_final_state_equals_decrease_path) {
+    // Mixed flow incl. a mismatching group: both modes must end in the same book.
+    Stream s;
+    setup_asks(s);
+    s.add(7, 3 * SEC, 5, 'S', 70, "AAPL", 1000100);
+    s.exec(7, LATE, 1, 100, 10);
+    s.exec(7, LATE, 2, 25, 11);
+    s.cancel(7, LATE, 5, 20);
+    s.exec(7, LATE + 1, 5, 10, 12);  // skips ref2: mismatch + resync
+    s.exec(7, LATE + 2, 4, 30, 13);  // a seller hits the bid
+    s.replace(7, LATE + 3, 3, 8, 120, 1000100);
+    s.exec(7, LATE + 4, 2, 25, 14);
+    s.exec(7, LATE + 4, 5, 40, 15);
+    s.exec(7, LATE + 4, 8, 5, 16);
+    BookBuilder dec(one_symbol()), mat(match_cfg());
+    run(s, dec);
+    run(s, mat);
+    CHECK_EQ(mat.stats().m_validated, std::uint64_t{4});
+    CHECK_EQ(mat.stats().m_wrong_maker, std::uint64_t{1});
+    CHECK_EQ(mat.stats().m_exact, std::uint64_t{3});
+    for (ob::Price p = 9998; p <= 10003; ++p)
+        for (auto side : {ob::Side::Buy, ob::Side::Sell})
+            CHECK(fifo(dec.book(0), side, p) == fifo(mat.book(0), side, p));
+    CHECK_EQ(dec.book(0).resting_orders(), mat.book(0).resting_orders());
+    CHECK_EQ(dec.stats().execs, mat.stats().execs);
 }
 
 // -------------------------------------------------------------- queue simulator

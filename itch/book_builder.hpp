@@ -14,15 +14,31 @@
 //    our book agrees order-for-order, our FIFO and best-price tracking are right —
 //    validated by the venue itself, millions of times per day.
 //
+// MATCH MODE (Config::match_mode) tests the matching path instead of queue bookkeeping.
+// ITCH emits one 'E' per maker an aggressive order hits, back-to-back, same timestamp,
+// consecutive match numbers. Such a run (same book, same resting side, same ts, match
+// number +1, nothing in between — any other message, incl. 'C', 'P', 'D', ends it) is
+// one aggressor's visible fills. In regular hours we replay it into OUR engine as
+// add_ioc(tag, opposite side, worst price in the run, total run qty) against the book
+// built so far and require the engine's Trades to equal the venue's fills exactly
+// (maker ref, qty, price, order). The IOC is capped at the run's worst displayed price
+// and visible qty because the real aggressor may also have hit hidden liquidity or had
+// a wider limit. Every group is then checked against what the decrease path would have
+// produced (per-order FIFO of each touched level); on any mismatch the touched levels
+// are rebuilt from venue truth so one error never cascades.
+//
 // Prices: ITCH prices are u32 in 1/10000 dollars. Displayed NASDAQ orders >= $1 are
 // penny-aligned; we build at penny ticks (price4/100). Sub-penny or out-of-ladder
 // prices are counted and that order is ignored (its later events too).
 //
+#include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "itch.hpp"
@@ -55,6 +71,7 @@ public:
         std::vector<std::string> symbols;      // e.g. {"AAPL", "MSFT"}
         ob::Price num_ticks = 1 << 18;         // pennies: covers $0 .. $2621.43
         std::size_t reserve_orders = 1u << 20; // per-book node/id-map reservation
+        bool match_mode = false;               // validate the matching path (see top)
     };
 
     struct Sink {  // queue-position simulator hooks in here
@@ -104,6 +121,21 @@ public:
         std::uint64_t e_clean = 0;
         std::uint64_t e_clean_front_best = 0;
         std::uint64_t c_execs = 0;          // 'C': executed at a non-display price
+        // Match mode. A group is one aggressor's run of visible 'E' fills (RTH, known refs).
+        std::uint64_t m_groups = 0;         // groups seen
+        std::uint64_t m_crossed = 0;        // our book crossed at the group: applied as decreases
+        std::uint64_t m_validated = 0;      // sent through add_ioc and compared
+        std::uint64_t m_multi = 0;          // validated groups with >1 fill
+        std::uint64_t m_max_fills = 0;      // longest validated group
+        std::uint64_t m_fills = 0;          // venue fills compared
+        std::uint64_t m_exact = 0;          // engine Trades == venue fills, exactly
+        std::uint64_t m_steady = 0, m_steady_exact = 0;  // >5 min after the open
+        std::uint64_t m_clean = 0, m_clean_exact = 0;    // steady + no released order at a maker level
+        // first divergence of a mismatching group
+        std::uint64_t m_wrong_maker = 0, m_wrong_qty = 0, m_wrong_price = 0;
+        std::uint64_t m_extra_fill = 0, m_missing_fill = 0;
+        std::uint64_t m_state_mismatch = 0; // fills equal but touched FIFOs != decrease path
+        std::uint64_t m_resyncs = 0;        // groups whose levels were rebuilt from venue truth
     };
 
     static constexpr std::uint64_t kOpenWindowNs = 5ull * 60 * 1000 * 1000 * 1000;  // 5 min
@@ -129,6 +161,10 @@ public:
         if (want != 0 && m.len != want) {
             ++stats_.malformed;
             return;
+        }
+        if (cfg_.match_mode) {
+            if (t == 'E' && group_exec(m)) return;  // buffered into the aggressor's group
+            finish();  // anything else ends the pending group first
         }
         switch (t) {
             case 'S': {
@@ -216,6 +252,13 @@ public:
             default:
                 break;  // everything else is skippable by the length prefix
         }
+    }
+
+    // Match mode: validate and apply any pending execution group. Call at end of stream.
+    void finish() {
+        if (group_.empty()) return;
+        flush_group();
+        group_.clear();
     }
 
     void set_sink(Sink* sink) { sink_ = sink; }
@@ -310,8 +353,10 @@ private:
         if (it != released_at_level_.end() && --it->second == 0) released_at_level_.erase(it);
     }
 
+    // engine_matched: match mode already took these shares out of the book via add_ioc
+    // (and resynced on mismatch) — do the bookkeeping only, not the book decrease.
     void on_reduce(ob::OrderId ref, std::uint32_t shares, std::uint64_t ts, bool is_exec,
-                   bool at_display) {
+                   bool at_display, bool engine_matched = false) {
         const auto it = orders_.find(ref);
         if (it == orders_.end()) {
             if (ignored_.count(ref)) ++stats_.ignored_events;
@@ -324,7 +369,9 @@ private:
             ++stats_.execs;
             if (!at_display) ++stats_.c_execs;
             const bool crossed = bk.has_bid() && bk.has_ask() && bk.best_bid() >= bk.best_ask();
-            if (market_open_ && crossed) {
+            if (engine_matched) {
+                // validated by flush_group instead of the front-of-queue check
+            } else if (market_open_ && crossed) {
                 ++stats_.e_crossed;  // opening-cross unwind: not a continuous-trading exec
             } else if (market_open_ && at_display) {  // front-of-queue fidelity metric
                 ++stats_.e_rth;
@@ -379,7 +426,7 @@ private:
         }
         const std::uint32_t left = o.qty - n;
         if (left == 0) {
-            bk.cancel(ref);
+            if (!engine_matched) bk.cancel(ref);
             untaint_if_released(o, ref);
             // A full execution stays Exec (it IS traded volume); an X cancelling the
             // whole remainder is a removal-not-via-execution, i.e. Remove — sinks can
@@ -389,14 +436,184 @@ private:
                                  ref, n, ts, at_display});
             orders_.erase(it);
         } else {
-            bk.modify(ref, o.price, left, scratch_);  // in-place decrease: priority kept,
-            scratch_.clear();                          // and no fills can be emitted
+            if (!engine_matched) {
+                bk.modify(ref, o.price, left, scratch_);  // in-place decrease: priority kept,
+                scratch_.clear();                          // and no fills can be emitted
+            }
             o.qty = left;
             if (sink_)
                 sink_->on_event({is_exec ? Event::Exec : Event::Reduce, o.book, o.side, o.price,
                                  ref, n, ts, at_display});
         }
     }
+
+    // ---- match mode ---------------------------------------------------------------
+    struct GroupExec {
+        ob::OrderId ref;
+        std::uint32_t shares;
+        ob::Price price;  // the maker's display price = the fill price
+    };
+    struct Snap {  // one touched level's FIFO
+        ob::Price price;
+        std::vector<std::pair<ob::OrderId, ob::Qty>> orders;
+    };
+    static constexpr ob::OrderId kTakerTag = ob::OrderId{1} << 63;  // above any ITCH ref
+
+    // Buffer an 'E' into the pending group if it qualifies; false = handle normally.
+    bool group_exec(const MsgView& m) {
+        const auto e = decode_exec(m.p);
+        if (locate_to_book_[e.locate] < 0 || !market_open_) return false;
+        auto it = orders_.find(e.ref);
+        if (it == orders_.end()) return false;
+        const std::uint64_t match = exec_match_number(m.p);
+        const bool continues = !group_.empty() && it->second.book == g_book_ &&
+                               it->second.side == g_side_ && e.ts == g_ts_ &&
+                               match == g_match_ + 1;
+        if (!continues) {
+            finish();  // may retire orders: look the ref up again
+            it = orders_.find(e.ref);
+            if (it == orders_.end()) return false;
+            g_book_ = it->second.book;
+            g_side_ = it->second.side;
+            g_ts_ = e.ts;
+        }
+        const OrderInfo& o = it->second;
+        g_match_ = match;
+        ts_ = e.ts;
+        group_.push_back({e.ref, e.shares, o.price});
+        return true;
+    }
+
+    void flush_group() {
+        ++stats_.m_groups;
+        ob::OrderBook& bk = books_[g_book_];
+        const bool crossed = bk.has_bid() && bk.has_ask() && bk.best_bid() >= bk.best_ask();
+        if (crossed) {  // same exclusion as the fidelity metric: apply as plain decreases
+            ++stats_.m_crossed;
+            for (const auto& g : group_) on_reduce(g.ref, g.shares, g_ts_, true, true);
+            return;
+        }
+        const bool buy_makers = g_side_ == ob::Side::Buy;
+        const ob::Side taker = buy_makers ? ob::Side::Sell : ob::Side::Buy;
+        ob::Price worst = group_[0].price;
+        std::uint64_t total = 0;
+        bool tainted = false;
+        for (const auto& g : group_) {
+            worst = buy_makers ? std::min(worst, g.price) : std::max(worst, g.price);
+            total += g.shares;
+            tainted |= released_at_level_.count(level_key(g_book_, g_side_, g.price)) != 0;
+        }
+        const bool steady = g_ts_ >= open_ts_ + kOpenWindowNs;
+        const bool clean = steady && !tainted;
+
+        // Snapshot every level the IOC may touch (our best .. worst) plus every venue
+        // maker's level, then derive the decrease-path result from the venue fills.
+        snaps_.clear();
+        auto snap_level = [&](ob::Price p) {
+            for (const auto& s : snaps_)
+                if (s.price == p) return;
+            Snap s{p, {}};
+            bk.for_orders(g_side_, p, [&](ob::OrderId id, ob::Qty q) { s.orders.emplace_back(id, q); });
+            snaps_.push_back(std::move(s));
+        };
+        if (buy_makers) {
+            for (ob::Price p = bk.best_bid(); p >= 0 && p >= worst; --p)
+                if (bk.qty_at(g_side_, p)) snap_level(p);
+        } else {
+            for (ob::Price p = bk.best_ask(); p < bk.num_ticks() && p <= worst; ++p)
+                if (bk.qty_at(g_side_, p)) snap_level(p);
+        }
+        for (const auto& g : group_) snap_level(g.price);
+        expected_ = snaps_;
+        for (const auto& g : group_)
+            for (auto& s : expected_)
+                if (s.price == g.price)
+                    for (auto& [id, q] : s.orders)
+                        if (id == g.ref) q -= std::min<ob::Qty>(q, g.shares);
+        for (auto& s : expected_)
+            std::erase_if(s.orders, [](const auto& o) { return o.second == 0; });
+
+        const ob::OrderId tag = kTakerTag | ++taker_seq_;
+        trades_.clear();
+        // total > u32 is impossible in practice (one aggressor); saturate defensively
+        bk.add_ioc(tag, taker, worst, static_cast<ob::Qty>(std::min<std::uint64_t>(total, ~0u)), trades_);
+
+        // Compare to the venue, classifying the first divergence.
+        std::uint64_t* miss = nullptr;
+        const std::size_t n = std::min(trades_.size(), group_.size());
+        for (std::size_t i = 0; i < n && !miss; ++i) {
+            const auto& t = trades_[i];
+            const auto& g = group_[i];
+            if (t.taker != tag || t.maker != g.ref) miss = &stats_.m_wrong_maker;
+            else if (t.qty != g.shares) miss = &stats_.m_wrong_qty;
+            else if (t.price != g.price) miss = &stats_.m_wrong_price;
+        }
+        if (!miss && trades_.size() > group_.size()) miss = &stats_.m_extra_fill;
+        if (!miss && trades_.size() < group_.size()) miss = &stats_.m_missing_fill;
+
+        ++stats_.m_validated;
+        stats_.m_fills += group_.size();
+        if (group_.size() > 1) ++stats_.m_multi;
+        stats_.m_max_fills = std::max<std::uint64_t>(stats_.m_max_fills, group_.size());
+        if (steady) ++stats_.m_steady;
+        if (clean) ++stats_.m_clean;
+
+        bool resync = miss != nullptr;
+        if (miss) {
+            ++*miss;
+#ifdef ITCH_DEBUG_MATCH
+            debug_mismatch(clean);
+#endif
+        } else {
+            ++stats_.m_exact;
+            if (steady) ++stats_.m_steady_exact;
+            if (clean) ++stats_.m_clean_exact;
+            // Equivalence with the decrease path at every touched level.
+            for (const auto& s : expected_) {
+                std::size_t i = 0;
+                bool same = true;
+                bk.for_orders(g_side_, s.price, [&](ob::OrderId id, ob::Qty q) {
+                    if (i >= s.orders.size() || s.orders[i] != std::pair{id, q}) same = false;
+                    ++i;
+                });
+                if (!same || i != s.orders.size()) resync = true;
+            }
+            if (resync) ++stats_.m_state_mismatch;
+        }
+        if (resync) {  // rebuild touched levels from venue truth, FIFO order preserved
+            ++stats_.m_resyncs;
+            for (const auto& s : expected_) {
+                ids_.clear();
+                bk.for_orders(g_side_, s.price, [&](ob::OrderId id, ob::Qty) { ids_.push_back(id); });
+                for (const auto id : ids_) bk.cancel(id);
+                for (const auto& [id, q] : s.orders) bk.rest_only(id, g_side_, s.price, q);
+            }
+        }
+        for (const auto& g : group_)
+            on_reduce(g.ref, g.shares, g_ts_, true, true, /*engine_matched=*/true);
+    }
+
+#ifdef ITCH_DEBUG_MATCH
+    void debug_mismatch(bool clean) {
+        static int dbg = 0;
+        if (dbg++ >= 40) return;
+        std::fprintf(stderr, "MATCHMISS clean=%d ts=%llu book=%s makers=%c\n  venue:", clean,
+                     (unsigned long long)g_ts_, names_[g_book_].c_str(),
+                     g_side_ == ob::Side::Buy ? 'B' : 'S');
+        for (const auto& g : group_)
+            std::fprintf(stderr, " %llu@%d x%u", (unsigned long long)g.ref, g.price, g.shares);
+        std::fprintf(stderr, "\n  engine:");
+        for (const auto& t : trades_)
+            std::fprintf(stderr, " %llu@%d x%u", (unsigned long long)t.maker, t.price, t.qty);
+        std::fprintf(stderr, "\n  before:");
+        for (const auto& s : snaps_) {
+            std::fprintf(stderr, " [%d:", s.price);
+            for (const auto& [id, q] : s.orders) std::fprintf(stderr, " %llu/%u", (unsigned long long)id, q);
+            std::fprintf(stderr, "]");
+        }
+        std::fprintf(stderr, "\n");
+    }
+#endif
 
     void on_delete(ob::OrderId ref, std::uint64_t ts) {
         const auto it = orders_.find(ref);
@@ -427,6 +644,16 @@ private:
     std::unordered_map<std::uint64_t, std::uint32_t> released_at_level_;  // taint counts
     std::vector<ob::OrderId> ref_watermark_;  // per book: symbols span engine partitions
     std::vector<ob::Trade> scratch_;  // for modify(); in-place decreases never fill
+    // match mode: the pending group (one aggressor's run of 'E's) and reused scratch
+    std::vector<GroupExec> group_;
+    std::uint16_t g_book_ = 0;
+    ob::Side g_side_ = ob::Side::Buy;
+    std::uint64_t g_ts_ = 0;
+    std::uint64_t g_match_ = 0;
+    std::uint64_t taker_seq_ = 0;
+    std::vector<Snap> snaps_, expected_;
+    std::vector<ob::Trade> trades_;
+    std::vector<ob::OrderId> ids_;
     Stats stats_;
     bool market_open_ = false;
     std::uint64_t ts_ = 0;
