@@ -21,3 +21,10 @@ compile_commands.json
 itch_replay
 queue_sim
 /test_itch
+/test_features
+features
+
+# research: venv and generated tables (figures are committed; feature CSVs live outside the repo)
+research/.venv/
+research/results/
+__pycache__/
