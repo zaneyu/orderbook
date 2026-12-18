@@ -4,8 +4,13 @@ Reads research/results/mm/grid_<day>.csv (tools/mm_backtest summaries, one row p
 runner x symbol x day) and writes a markdown report plus figures.
 
 A *candidate* is (spec name, symbol universe). Latency is an environment, not a choice:
-selection is done separately at each latency. Selection rule (fixed in advance): the
-candidate with the highest mean daily net P&L on the training days.
+selection is done separately at each latency. Two selection rules, both evaluated on
+held-out NET P&L:
+  net  - highest mean daily net P&L on the training days (the rule first written here)
+  edge - highest mean daily edge = spread + rebate + adverse selection at 60 s, i.e. net
+         P&L without the inventory drift beyond 60 s. Drift is zero-mean for a market
+         maker without directional skill but dominates the variance of low-turnover
+         candidates, so the net rule mostly selects on luck (see MM_README.md).
 
     research/.venv/bin/python research/mm_study.py [--primary-lat 50]
 """
@@ -30,7 +35,7 @@ ALL = ["AAPL", "MSFT", "INTC", "AMD", "NVDA", "TSLA", "CSCO", "QQQ", "SPY", "FB"
 UNIVERSES = {"all": ALL, "onetick": ONETICK}
 LOCKBOX = {"10302019", "01302020"}
 FAMILY = {"naive": "F1 naive", "qi": "F2 QI filter", "mp": "F3 microprice+skew",
-          "q": "F4 queue-aware", "tox": "F5 toxicity", "x": "F6 extra"}
+          "q": "F4 queue-aware", "tox": "F5 toxicity", "x": "F6/F7 extra"}
 
 
 def family(name):
@@ -46,6 +51,7 @@ def load():
     df = pd.concat([pd.read_csv(f, dtype={"day": str}) for f in files], ignore_index=True)
     assert not (set(df.day) & LOCKBOX), "lockbox day in the development results"
     df["sh"] = df.buy_sh + df.sell_sh
+    df["edge"] = df.spread + df.rebate + df.as_60s
     return df
 
 
@@ -97,28 +103,30 @@ def t_pvalue(t, dof):
     return min(1.0, front * (f - 1.0))
 
 
-def select(pnl, train_days):
-    """argmax of mean train P&L over candidates (ties: first)."""
-    return pnl[train_days].mean(axis=1).idxmax()
+def select(sel, train_days):
+    """argmax over candidates of the mean of `sel` on the training days (ties: first)."""
+    return sel[train_days].mean(axis=1).idxmax()
 
 
-def lodo(pnl, days, restrict=None):
+def lodo(sel, ev, days, restrict=None):
+    """Leave one day out: choose on the other days by `sel`, score the held-out day by `ev`."""
     rows = []
-    cand = pnl if restrict is None else pnl[restrict]
+    if restrict is not None:
+        sel = sel[restrict]
     for d in days:
         tr = [x for x in days if x != d]
-        c = select(cand, tr)
-        rows.append((d, c, cand.loc[c, tr].mean(), cand.loc[c, d]))
-    return pd.DataFrame(rows, columns=["test_day", "chosen", "train_mean", "test_pnl"])
+        c = select(sel, tr)
+        rows.append((d, c, sel.loc[c, tr].mean(), ev.loc[c, d]))
+    return pd.DataFrame(rows, columns=["test_day", "chosen", "train_score", "test_pnl"])
 
 
-def walk_forward(pnl, days):
+def walk_forward(sel, ev, days):
     rows = []
     for i in range(1, len(days)):
         tr, d = days[:i], days[i]
-        c = select(pnl, tr)
-        rows.append((d, c, pnl.loc[c, tr].mean(), pnl.loc[c, d]))
-    return pd.DataFrame(rows, columns=["test_day", "chosen", "train_mean", "test_pnl"])
+        c = select(sel, tr)
+        rows.append((d, c, sel.loc[c, tr].mean(), ev.loc[c, d]))
+    return pd.DataFrame(rows, columns=["test_day", "chosen", "train_score", "test_pnl"])
 
 
 def fmt_cand(c):
@@ -167,61 +175,74 @@ def main():
 
     # ---- 1. in-sample overview (all dev days), primary latency --------------------
     pnl = daily(df, L)
+    edge = daily(df, L, "edge")
     K = len(pnl)
     ins = []
     for c, row in pnl.iterrows():
         m, sd, sr, t = stats(row.values)
-        ins.append((family(c[0]), fmt_cand(c), m, sd, sr, t, int((row > 0).sum())))
-    ins = pd.DataFrame(ins, columns=["family", "candidate", "mean/day", "sd", "SR(daily)", "t", "days>0"])
+        ins.append((family(c[0]), fmt_cand(c), m, sd, sr, t, int((row > 0).sum()), edge.loc[c].mean()))
+    ins = pd.DataFrame(ins, columns=["family", "candidate", "mean/day", "sd", "SR(daily)", "t", "days>0",
+                                     "edge/day"])
     best_by_fam = ins.sort_values("mean/day", ascending=False).groupby("family").head(2)
     P(f"## 1. In-sample (all {len(days)} days), latency {L:g} us: top 2 per family by mean daily net $\n")
     P(md_table(best_by_fam.sort_values(["family", "mean/day"], ascending=[True, False]),
                "{:,.2f}"))
     P(f"\nCandidates at this latency: K = {K}. Positive mean: {(ins['mean/day'] > 0).sum()}; "
-      f"positive on every day: {(ins['days>0'] == len(days)).sum()}.\n")
+      f"positive on every day: {(ins['days>0'] == len(days)).sum()}; positive mean edge: "
+      f"{(ins['edge/day'] > 0).sum()}.\n")
+    P(f"Top 5 by mean daily edge (spread + rebate + 60 s adverse selection) at {L:g} us:\n")
+    P(md_table(ins.sort_values("edge/day", ascending=False).head(5), "{:,.2f}"))
+    P("")
 
     # ---- 2. leave-one-day-out and walk-forward, every latency ----------------------
-    P("## 2. Out-of-sample selection (selection rule: best mean train-day net)\n")
-    oos_rows = []
+    P("## 2. Out-of-sample selection (held-out days scored on NET P&L)\n")
     lodo_tabs = {}
-    for lat in lats:
-        pl = daily(df, lat)
-        lo = lodo(pl, days)
-        wf = walk_forward(pl, days)
-        lodo_tabs[lat] = lo
-        m, sd, sr, t = stats(lo.test_pnl)
-        mw, sdw, srw, tw = stats(wf.test_pnl)
-        oos_rows.append((f"{lat:g}", m, sd, sr, t, t_pvalue(t, len(lo) - 1), int((lo.test_pnl > 0).sum()),
-                         mw, int((wf.test_pnl > 0).sum()), len(wf)))
-    oos = pd.DataFrame(oos_rows, columns=["lat_us", "LODO mean $/day", "sd", "SR(daily)", "t", "p",
-                                          "LODO days>0", "WF mean $/day", "WF days>0", "WF n"])
-    P(md_table(oos, "{:,.2f}"))
-    P(f"\nLODO detail at {L:g} us:\n")
-    lo = lodo_tabs[L].copy()
-    lo["chosen"] = lo.chosen.map(fmt_cand)
-    P(md_table(lo, "{:,.2f}"))
+    for rule in ["net", "edge"]:
+        P(f"### Rule `{rule}`: choose the best mean train-day {rule}\n")
+        oos_rows = []
+        for lat in lats:
+            ev = daily(df, lat)
+            sel = ev if rule == "net" else daily(df, lat, "edge")
+            lo = lodo(sel, ev, days)
+            wf = walk_forward(sel, ev, days)
+            lodo_tabs[(rule, lat)] = lo
+            m, sd, sr, t = stats(lo.test_pnl)
+            mw, sdw, srw, tw = stats(wf.test_pnl)
+            oos_rows.append((f"{lat:g}", m, sd, sr, t, t_pvalue(t, len(lo) - 1), int((lo.test_pnl > 0).sum()),
+                             mw, int((wf.test_pnl > 0).sum()), len(wf)))
+        oos = pd.DataFrame(oos_rows, columns=["lat_us", "LODO mean $/day", "sd", "SR(daily)", "t", "p",
+                                              "LODO days>0", "WF mean $/day", "WF days>0", "WF n"])
+        P(md_table(oos, "{:,.2f}"))
+        P(f"\nLODO detail at {L:g} us:\n")
+        lo = lodo_tabs[(rule, L)].copy()
+        lo["chosen"] = lo.chosen.map(fmt_cand)
+        P(md_table(lo, "{:,.2f}"))
+        P("")
 
     # per family LODO at the primary latency (best within family chosen on train days)
-    P(f"\n### Per-family LODO at {L:g} us (each family's best chosen on the 4 training days)\n")
-    fam_rows = []
-    for fam in sorted(set(map(family, pnl.index.get_level_values(0)))):
-        mask = [family(n) == fam for n in pnl.index.get_level_values(0)]
-        lf = lodo(pnl, days, restrict=mask)
-        m, sd, sr, t = stats(lf.test_pnl)
-        fam_rows.append((fam, int(sum(mask)), m, sd, sr, t, t_pvalue(t, len(lf) - 1),
-                         int((lf.test_pnl > 0).sum()), " ".join(f"{v:,.0f}" for v in lf.test_pnl)))
-    fam = pd.DataFrame(fam_rows, columns=["family", "K", "OOS mean $/day", "sd", "SR", "t", "p", "days>0",
-                                          "per held-out day"])
-    # Holm adjustment across families
-    ps = fam.p.fillna(1.0).values
-    order = np.argsort(ps)
-    holm = np.empty_like(ps)
-    run = 0.0
-    for rank, i in enumerate(order):
-        run = max(run, min(1.0, (len(ps) - rank) * ps[i]))
-        holm[i] = run
-    fam["p Holm"] = holm
-    P(md_table(fam, "{:,.2f}"))
+    for rule in ["net", "edge"]:
+        P(f"### Per-family LODO at {L:g} us, rule `{rule}` (each family's best chosen on the 4 training "
+          f"days, scored on held-out net)\n")
+        sel = pnl if rule == "net" else edge
+        fam_rows = []
+        for fam in sorted(set(map(family, pnl.index.get_level_values(0)))):
+            mask = [family(n) == fam for n in pnl.index.get_level_values(0)]
+            lf = lodo(sel, pnl, days, restrict=mask)
+            m, sd, sr, t = stats(lf.test_pnl)
+            fam_rows.append((fam, int(sum(mask)), m, sd, sr, t, t_pvalue(t, len(lf) - 1),
+                             int((lf.test_pnl > 0).sum()), " ".join(f"{v:,.0f}" for v in lf.test_pnl)))
+        fam = pd.DataFrame(fam_rows, columns=["family", "K", "OOS mean $/day", "sd", "SR", "t", "p",
+                                              "days>0", "per held-out day"])
+        ps = fam.p.fillna(1.0).values  # Holm adjustment across families
+        order = np.argsort(ps)
+        holm = np.empty_like(ps)
+        run = 0.0
+        for rank, i in enumerate(order):
+            run = max(run, min(1.0, (len(ps) - rank) * ps[i]))
+            holm[i] = run
+        fam["p Holm"] = holm
+        P(md_table(fam, "{:,.2f}"))
+        P("")
 
     # ---- 3. multiple-testing haircut on the in-sample best ------------------------
     best = ins.sort_values("mean/day", ascending=False).iloc[0]
@@ -245,7 +266,7 @@ def main():
         dd = sub[sub.lat_us == L].groupby("day")[
             ["n_fills", "sh", "spread", "rebate", "as_1s", "as_10s", "as_60s", "inv_pnl", "take_cost",
              "take_fee", "net"]].sum()
-        dd = dd.loc[sorted(dd.index, key=day_key)]
+        dd = dd.loc[sorted(dd.index, key=day_key)].astype(float)
         dd.loc["mean"] = dd.mean()
         P(f"Per-day decomposition at {L:g} us ($; as_h = adverse selection at horizon h; inv_pnl = all "
           f"inventory P&L incl. as):\n")

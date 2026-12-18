@@ -14,6 +14,7 @@ SYMBOLS=$(sed -n 's/^symbols=//p' "$CFG")
 LATS=$(sed -n 's/^lat_sweep=//p' "$CFG")
 PRIMARY=$(sed -n 's/^primary_lat=//p' "$CFG")
 BASELINE=$(sed -n 's/^baseline=//p' "$CFG")
+SIM_ARGS=$(sed -n 's/^sim_args=//p' "$CFG")
 [ -n "$SPEC" ] && [ -n "$SYMBOLS" ] && [ -n "$LATS" ] && [ -n "$PRIMARY" ] || { echo "bad $CFG" >&2; exit 1; }
 make -s tools
 OUT=research/results/mm_lockbox
@@ -22,8 +23,9 @@ pids=()
 for d in "$@"; do
   f="$DATA/$d.NASDAQ_ITCH50.gz"
   [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
+  # shellcheck disable=SC2086  # SIM_ARGS is a list of flags
   ( gunzip -c "$f" | ./mm_backtest --spec "$SPEC" --spec "$BASELINE" --symbols "$SYMBOLS" \
-      --lat "$LATS" --day "$d" --out "$OUT/$d.csv" - > "$OUT/$d.txt" ) &
+      --lat "$LATS" $SIM_ARGS --day "$d" --out "$OUT/$d.csv" - > "$OUT/$d.txt" ) &
   pids+=($!)
 done
 for p in "${pids[@]}"; do wait "$p" || { echo "a day failed (corrupt/truncated input?)" >&2; exit 1; }; done

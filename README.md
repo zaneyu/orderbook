@@ -219,6 +219,23 @@ The predicted move sits inside the half-spread: a cost-aware taker rule loses mo
 test period at every horizon and every fee down to zero, and passive fills are adversely
 selected.
 
+## Research: can a passive market maker make money on this flow?
+
+[`research/MM_README.md`](research/MM_README.md) tests the maker side.
+`itch/mm_sim.hpp` / `./mm_backtest` run many quoting strategies in one replay. Phantom
+bids and asks are tracked with the queue simulator's exact rules (a differential test
+holds them equal). Every action pays a configurable latency (cancels in flight don't
+save you; re-posts lose priority), the backtest charges a rebate/take-fee schedule,
+caps inventory, flattens at the close, and decomposes P&L into spread, rebate, adverse
+selection at 100 ms–60 s, and inventory drift. Over five dev days, 47 specs x 4
+latencies, with leave-one-day-out and walk-forward selection:
+- Naive quoting loses 0.76 ticks/share to adverse selection against 0.70 of spread +
+  rebate.
+- Queue-imbalance and microprice filters reach a small positive edge only at ≤ 5 µs.
+- Nothing is net-positive out of sample at 50 µs.
+
+A frozen config and `research/eval_mm_lockbox.sh` are ready for the held-out days.
+
 ## Design
 
 An **array-indexed price ladder**. Prices are integer ticks in `[0, num_ticks)`. Each
@@ -289,19 +306,23 @@ itch/               itch.hpp          NASDAQ TotalView-ITCH 5.0 stream parser
                     book_builder.hpp  feed -> engine books + venue-validation counters
                     queue_sim.hpp     phantom-order queue-position simulator
                     features.hpp      fixed-clock OFI / queue-imbalance feature sampler
+                    mm_sim.hpp        passive market-making backtester (phantom quotes, latency)
 tools/              itch_replay.cpp   full-day replay: throughput + validation report
                     queue_sim.cpp     fill-probability study -> table + per-trial CSV
                     features.cpp      100 ms feature grid -> CSV for research/
+                    mm_backtest.cpp   strategy grid over a day -> per-symbol P&L decomposition
 tests/              test_orderbook.cpp   differential fuzz + unit scenarios
                     test_occupancy.cpp   bitmap vs brute force
                     test_flat_id_map.cpp map vs unordered_map
                     test_alloc_audit.cpp the engine's allocation envelope
                     test_itch.cpp        parser / builder / match-mode / queue-sim scenarios
                     test_features.cpp    hand-computed OFI, grid no-look-ahead
+                    test_mm_sim.cpp      queue fills, latency, priority, accounting, vs QueueSim
                     reference_book.hpp   naive oracle (std::map/deque)
                     framework.hpp        tiny zero-dep test harness
 bench/              bench.cpp         rest / cancel / match / sweep / mixed + percentiles
 research/           ofi_study.py      OFI / QI predictability + tradability study (README.md)
+                    mm_study.py       market-making grid: LODO / walk-forward (MM_README.md)
 ```
 
 ## Scope & non-goals
