@@ -188,6 +188,19 @@ thin levels are the ones that get swept (trade-through falls from ~60% to ~12% a
 grows). Event-order anomalies across all trials: 2 in 311k executions. Per-trial CSV
 out for your own analysis.
 
+## Research: does order-flow imbalance predict the next move?
+
+[`research/`](research/README.md) turns the replay into a predictability study.
+`./features` samples every book on a 100 ms grid (top-5 depth, queue imbalance,
+Cont–Kukanov–Stoikov OFI, signed aggressive volume; no look-ahead, unit-tested) and
+`research/run.sh` fits time-split, purged, HAC-inferenced regressions on the same day.
+The CKS contemporaneous relation replicates (10 s R² 0.47–0.74 across the ten names).
+Queue imbalance predicts the next mid move out of sample (pooled OOS R² 0.6% at 1 s;
+2.6–8.1% at the best horizon and 67–87% hit rates at 1 s in the six one-tick names), while lagged OFI adds little beyond it.
+The predicted move sits inside the half-spread: a cost-aware taker rule loses money in the
+test period at every horizon and every fee down to zero, and passive fills are adversely
+selected.
+
 ## Design
 
 An **array-indexed price ladder**. Prices are integer ticks in `[0, num_ticks)`. Each
@@ -257,16 +270,20 @@ include/orderbook/  order_book.hpp    the engine (array ladder + intrusive FIFO 
 itch/               itch.hpp          NASDAQ TotalView-ITCH 5.0 stream parser
                     book_builder.hpp  feed -> engine books + venue-validation counters
                     queue_sim.hpp     phantom-order queue-position simulator
+                    features.hpp      fixed-clock OFI / queue-imbalance feature sampler
 tools/              itch_replay.cpp   full-day replay: throughput + validation report
                     queue_sim.cpp     fill-probability study -> table + per-trial CSV
+                    features.cpp      100 ms feature grid -> CSV for research/
 tests/              test_orderbook.cpp   differential fuzz + unit scenarios
                     test_occupancy.cpp   bitmap vs brute force
                     test_flat_id_map.cpp map vs unordered_map
                     test_alloc_audit.cpp the engine's allocation envelope
                     test_itch.cpp        parser / builder / queue-sim scenarios
+                    test_features.cpp    hand-computed OFI, grid no-look-ahead
                     reference_book.hpp   naive oracle (std::map/deque)
                     framework.hpp        tiny zero-dep test harness
 bench/              bench.cpp         rest / cancel / match / sweep / mixed + percentiles
+research/           ofi_study.py      OFI / QI predictability + tradability study (README.md)
 ```
 
 ## Scope & non-goals
