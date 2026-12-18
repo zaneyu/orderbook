@@ -219,6 +219,16 @@ The predicted move sits inside the half-spread: a cost-aware taker rule loses mo
 test period at every horizon and every fee down to zero, and passive fills are adversely
 selected.
 
+A five-day follow-up (walk-forward by day, lockbox days held out) widens the feature set:
+multi-level OFI, touch add/cancel/execute flows, hidden executions, trade-sign
+persistence and cross-asset ETF/component terms. It adds LightGBM and backtests the
+taker against the real event stream at 0 / 50 µs / 1 ms / 100 ms latency. Prediction
+improves (pooled 1 s OOS R² 2.2% → 4.4%; SPY/QQQ lead the components by about a second).
+Trading on it does not pay: 0 of 112 taker rules make money after fees on the held-out
+days, even at zero latency, because the strongest forecasts cover at most about a third
+of a round trip. See [`research/README.md`](research/README.md) and
+`research/HYPOTHESES.md`.
+
 ## Design
 
 An **array-indexed price ladder**. Prices are integer ticks in `[0, num_ticks)`. Each
@@ -297,11 +307,14 @@ tests/              test_orderbook.cpp   differential fuzz + unit scenarios
                     test_flat_id_map.cpp map vs unordered_map
                     test_alloc_audit.cpp the engine's allocation envelope
                     test_itch.cpp        parser / builder / match-mode / queue-sim scenarios
-                    test_features.cpp    hand-computed OFI, grid no-look-ahead
+                    test_features.cpp    hand-computed OFI/MLOFI, touch flows, hidden fills,
+                                         probes, QI triggers, grid no-look-ahead
                     reference_book.hpp   naive oracle (std::map/deque)
                     framework.hpp        tiny zero-dep test harness
 bench/              bench.cpp         rest / cancel / match / sweep / mixed + percentiles
 research/           ofi_study.py      OFI / QI predictability + tradability study (README.md)
+                    taker/            five-day walk-forward taker study (run.sh, per stage)
+                    eval_lockbox.sh   frozen taker config on held-out days, no refitting
 ```
 
 ## Scope & non-goals

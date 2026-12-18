@@ -1,4 +1,219 @@
-# Does order-flow imbalance predict the next mid move, and does it survive the spread?
+# Short-horizon taker signals on NASDAQ ITCH: five days, walk-forward
+
+Five development days of TotalView-ITCH (2019-01-30, 03-27, 07-30, 08-30, 12-30), the same
+ten names (AAPL MSFT INTC AMD NVDA TSLA CSCO QQQ SPY FB), a much richer feature set, ridge
+and LightGBM, and a taker backtest that prices latency against the real event stream.
+Two further days (2019-10-30, 2020-01-30) are a lockbox: never read during development,
+to be scored once with the frozen config below.
+
+**Result.** The richer features and gradient boosting do predict better out of sample:
+pooled 1 s R^2 goes from 2.2% with queue imbalance alone to 4.4% with LightGBM on
+everything, and every walk-forward test day agrees. None of it is tradable as a taker.
+On every one of 448 strategy configs (112 rules × 4 latencies), the four walk-forward
+test days lose money net of fees, including at zero latency. The most extreme 0.1% of
+forecasts realise 0.3–0.9 bps in the forecast direction. A taker round trip at the
+spread at that moment costs 2.2–3.4 bps, so the forecasts cover 15–30% of the cost.
+
+## What was built
+
+- **Extractor** (`itch/features.hpp`, `tools/features.cpp`, unit-tested by hand in
+  `tests/test_features.cpp`). On top of the original fields it adds: multi-level OFI
+  (Xu–Gould–Howison, levels 1–5; level 1 equals CKS); prices of the top five levels; add,
+  cancel and execute volume at the touch per side; hidden (`P`) executions; aggressor-run
+  counts for trade-sign persistence; probe snapshots of the book at T + 50 µs and
+  T + 1 ms; and an event-time trigger stream. A trigger fires on every upward crossing of
+  a one-tick-spread QI level ≥ 0.6, and each carries book snapshots at +0, 50 µs, 1 ms,
+  100 ms, 1 s, 5 s, 10 s and 30 s. The `P` side field is `B` on every message, so hidden
+  fills are signed by price against the mid. The original 22 CSV columns are unchanged.
+- **Features** (`taker/build_features.py`, ~90 columns, all causal). Book shape: QI,
+  cumulative and depth-weighted imbalance over 2/3/5 levels, weighted-mid (first-order
+  microprice) deviation, spread, level gaps, and depth relative to its trailing 5-min mean.
+  OFI over 0.1–30 s and MLOFI over 1/10 s. Touch flows, cancel/add ratios and queue
+  time-to-empty. Signed volume, hidden signed volume, trade intensity and sign
+  persistence. Trailing returns, realised volatility, time of day. Cross-asset: SPY, QQQ
+  and the equal-weight component basket (returns, OFI, QI), plus the residual return
+  against QQQ and against the basket. Flows are scaled by trailing L1 depth.
+- **Models** (`taker/models.py`). Ridge per symbol on nested feature sets (QI ⊂ BOOK ⊂
+  +OFI ⊂ +FLOW ⊂ +TRADE ⊂ +STATE ⊂ +CROSS = ALL). Penalty per symbol is picked on the last
+  train day; there is no intercept and features are winsorised and standardised on train
+  only. LightGBM is pooled with symbol as a categorical, and its round count comes from
+  early stopping on the last train day. Horizons are 1, 5, 10 and 30 s. Walk-forward
+  trains on all earlier days (four test days); leave-one-day-out has five folds. Labels
+  end inside their own day, so day splits need no purge.
+- **Backtest** (`taker/strategy.py`). Each entry is an IOC for 100 shares, limited at the
+  price needed to fill against the book at decision time and executed against the book
+  after the latency, walking levels up to that limit. Partial and missed fills are kept.
+  The exit is a market order walking the book. Fees are $0.003/share per side with no
+  rebate, there are no fills at mid, and each symbol holds one position at a time. The
+  grid rules use 50 µs and 1 ms probes, and the next grid row for 100 ms. The event-time
+  QI rule uses the trigger probes.
+- **Hypothesis log**: `HYPOTHESES.md` covers 40 prediction tests and 112 strategy configs
+  at the primary latency (448 with latency sensitivity), and discloses the design changes
+  made after seeing dev data.
+
+## Prediction (walk-forward, 4 test days, mean ± se across days)
+
+Pooled OOS R² (%) against the zero forecast:
+
+| model | features | 1 s | 5 s | 10 s | 30 s |
+|---|---|---|---|---|---|
+| ridge | QI only | 2.24 ± 0.71 | 1.90 ± 0.26 | 1.28 ± 0.20 | 0.55 ± 0.14 |
+| ridge | book shape | 1.61 ± 1.44 | 1.63 ± 0.44 | 1.09 ± 0.25 | 0.09 ± 0.24 |
+| ridge | + OFI/MLOFI | 1.76 ± 1.32 | 1.74 ± 0.41 | 0.97 ± 0.48 | 0.21 ± 0.36 |
+| ridge | + touch flows | 1.52 ± 1.40 | 1.43 ± 0.67 | 0.48 ± 1.00 | −1.14 ± 1.81 |
+| ridge | + trades/hidden | 1.93 ± 0.93 | 1.28 ± 0.77 | 0.20 ± 1.21 | −1.73 ± 2.30 |
+| ridge | + returns/vol | 1.95 ± 0.90 | 1.23 ± 0.85 | 0.17 ± 1.29 | −1.88 ± 2.39 |
+| ridge | + cross-asset (ALL) | 2.96 ± 0.69 | 1.46 ± 1.17 | 0.04 ± 1.77 | −2.45 ± 3.07 |
+| LightGBM | book shape | 2.68 ± 0.73 | 1.85 ± 0.25 | 0.78 ± 0.51 | −1.36 ± 1.54 |
+| LightGBM | own-symbol (STATE) | 3.73 ± 0.55 | 2.21 ± 0.32 | 0.93 ± 0.64 | −1.85 ± 2.03 |
+| LightGBM | ALL | **4.37 ± 0.52** | **2.62 ± 0.48** | 1.08 ± 0.70 | −1.60 ± 1.92 |
+
+Pooled IC at 1 s rises from 0.17 (QI) to 0.21 (LightGBM ALL). The 1 s hit rate on non-zero
+moves rises from 61.2% to 62.6%. Leave-one-day-out gives the same ranking with less
+day-to-day noise (1 s: QI 2.31 ± 0.36, ridge ALL 3.32 ± 0.49, LightGBM ALL 4.66 ± 0.55;
+30 s: all models at 0.3–0.6%).
+
+- **Queue imbalance is still most of the signal.** Linear additions beyond QI (deeper
+  imbalance, MLOFI, touch flows, trade signs, hidden flow, returns, volatility) do not
+  improve walk-forward R^2 at any horizon. At 10–30 s they make it worse: those
+  coefficients do not carry over from one day to the next. Leave-one-day-out, with four
+  train days per fold, recovers a small gain (+0.2–0.4 pp at 1 s).
+- **Nonlinearity helps at short horizons.** LightGBM ALL beats ridge ALL by
+  1.42 ± 0.36 pp at 1 s on every test day, and by 1.16 ± 0.70 pp at 5 s. At 30 s the
+  difference is not distinguishable from zero, and every model except QI is at or below
+  zero walk-forward.
+- **Cross-asset lead-lag runs from ETFs to components, at about 1 s.** Adding SPY/QQQ/basket
+  features raises component R² by 0.7–1.0 pp at 1 s (LightGBM / ridge), the largest
+  single block after QI, and by under 0.5 pp at 5 s or more. The reverse direction
+  (basket → ETFs) adds nothing: −0.5 to +0.3 pp at 1 s.
+- **One-tick names carry the predictability.** At 1 s, LightGBM ALL reaches 6.7–7.4% R²
+  on AMD, CSCO and INTC, 4.5–4.8% on MSFT and QQQ, and 1–3.6% on the wide NASDAQ-spread
+  names (AAPL, FB, NVDA, TSLA). SPY is the exception: it is the only name where
+  LightGBM (1.3%) loses to ridge QI (3.0%).
+
+![oos r2](figures/taker_fig1_oos_r2.png)
+
+## Tradability
+
+**Edge vs cost.** On each day and symbol, take the top 1% or 0.1% of |forecast|. Measure
+the realised mid move in the forecast direction against the cost of crossing in and out
+at the spread at that moment (spread + 2 × $0.003):
+
+| forecast | h | realised (bps) | round-trip cost (bps) | ratio |
+|---|---|---:|---:|---:|
+| LightGBM ALL, top 0.1% | 1 s | 0.58 | 3.37 | 0.17 |
+| LightGBM ALL, top 0.1% | 10 s | 0.88 | 3.37 | 0.26 |
+| ridge QI, top 0.1% | 30 s | 0.66 | 2.15 | 0.31 |
+| LightGBM STATE, top 1% | 30 s | 0.92 | 2.93 | 0.31 |
+
+The most confident forecasts pay at most about a third of a taker round trip. Selecting
+harder concentrates the trades in wide-spread moments, so the cost rises along with the
+edge.
+
+**Strategy grid** (`taker/strategy.py`, walk-forward predictions, 100-share clips):
+
+- MODEL: cross when |forecast| > (1+m)(half-spread + fee), with m ∈ {0, 1, 2}. Models are
+  ridge QI, ridge ALL, LightGBM STATE and LightGBM ALL, horizons 1–30 s. Exit after h, or
+  on a forecast sign flip capped at 4h. That makes 96 configs.
+- QI (event time): spread is one tick and QI crosses θ ∈ {0.6, 0.7, 0.8, 0.9}. Buy the ask
+  or sell the bid, and exit after h. That makes 16 configs.
+- Each is run at latencies of 0, 50 µs, 1 ms and 100 ms.
+
+| | result |
+|---|---|
+| configs with positive mean daily P&L | **0 of 112 at 1 ms; 0 of 112 at 0 µs** |
+| best MODEL config, by net bps/trade | ridge ALL, 5 s, m = 2, flip exit: −0.10 bps over 53 trades (4 days) |
+| QI rule, trade-weighted net bps (0 / 50 µs / 1 ms / 100 ms) | −1.47 / −1.50 / −1.57 / −1.65; gross mid-to-mid +0.3 to +0.5 |
+| LightGBM ALL, all configs, net bps (same latencies) | −1.12 / −1.12 / −1.13 / −1.21 |
+
+- **Latency is not the binding constraint.** Going from 0 to 1 ms costs 0.01–0.1 bps per
+  trade. The QI event-time rule is hit hardest, because it trades right after queue
+  depletions, when others are racing for the same price. Even at 0 latency, every rule is
+  more than 1 bps per trade short.
+- The QI trigger rule trades 4.6k–33k times a day. It earns +0.3 to +0.5 bps gross
+  mid-to-mid and loses about 1.5 bps net, which is the shape of the one-day result
+  repeated on five days.
+- Raising the margin m cuts trades faster than it raises the edge per trade. The best
+  configs at m = 2 trade a few times to a few dozen times a day and still lose.
+
+![pnl vs latency](figures/taker_fig2_pnl_vs_latency.png)
+
+## Frozen candidate (`frozen_taker.json`)
+
+The selection rule was declared in `HYPOTHESES.md` before the strategy runs: the highest
+mean daily net P&L at 1 ms latency, with at least 20 trades per day on average. It picks:
+
+```json
+{"rule": "MODEL", "model": "lgbm_STATE", "h": "10s", "m": 2.0, "exit": "flip"}
+```
+
+The rule is LightGBM on own-symbol features plus time of day, with a 10 s horizon. It
+crosses when |forecast| > 3 × (half-spread + fee) and exits on a forecast sign flip,
+capped at 40 s. It trades 100 shares with $0.003/share per side, at a primary latency of
+1 ms. The model is refit on all five dev days, with its round count set by early
+stopping on 12-30, and saved in `taker/frozen/lgbm_STATE_10s.txt`.
+
+Walk-forward record:
+
+- 222 trades, −0.37 bps per trade, −$54 per day.
+- Trades are concentrated: 209 on 03-27, 13 on 12-30, none on 07-30 or 08-30.
+- Cluster-robust t = −1.23 (9 day-hour clusters). Bonferroni p = 1 over 112 configs.
+  Deflated Sharpe 0.00.
+
+**This is not a working strategy.** It is the least-bad config under the declared rule and
+is frozen so the lockbox can confirm or refute it. The expected lockbox result is a
+small loss on few trades. Its trade count is fragile because the threshold is a fixed
+multiple of cost and the refit model's forecast scale differs from the walk-forward
+models. On 12-30 the refit model fires once.
+
+Run the lockbox evaluation (extraction, features, prediction and backtest, no refitting):
+
+```bash
+research/eval_lockbox.sh 10302019 01302020
+```
+
+It prints per-day and pooled results at all four latencies, plus 500- and 2000-share clips
+at 1 ms, and writes `results/taker/frozen_eval_*.csv`.
+
+## Reproduce (dev days)
+
+```bash
+research/taker/run.sh extract      # ~1 min/day, streamed from the .gz; parquet in $ORDERBOOK_DATA/taker
+research/taker/run.sh features
+research/taker/run.sh models       # walk-forward + leave-one-day-out, ~35 min
+research/taker/run.sh strategies   # 448 configs x 4 days, ~12 min
+research/taker/run.sh freeze
+research/taker/run.sh report       # results/taker/report.md (all tables), figures/taker_*.png
+```
+
+`ORDERBOOK_DATA` defaults to `/Users/zaneyu/orderbook-data`. Lockbox days are refused by
+every stage unless `LOCKBOX_EVAL=1`, which only `eval_lockbox.sh` sets.
+
+## Caveats
+
+- **Five days is still few.** Errors clustered by day have n = 4 or 5. Daily Sharpe ratios
+  over 4 days are reported because they were asked for, but carry little information.
+  The per-trade cluster t-stats use day×hour clusters.
+- **NASDAQ book only, not the NBBO.** For AAPL, FB, NVDA and TSLA, the NASDAQ spread is
+  wider than the consolidated one, so taker costs there are overstated. A router hitting
+  the NBBO would pay less, but the one-tick names lose too, and they are unaffected.
+- **Fees.** $0.003/share is the top-tier NASDAQ taker fee. A cheaper venue would help at
+  the margin. The prior one-day study already showed the taker loses at zero fees.
+- **Execution.** The exit for the latency cases is taken from the book at exit time + L.
+  Trigger exits are measured from the trigger time, so the hold is h − L. There is no
+  impact of our own orders on later book states. The capacity sweep (500 / 2000 shares) is
+  run only for the frozen config, inside `eval_lockbox.sh`.
+- **Grid strategies decide on the 100 ms clock.** Only the QI rule is event-driven. A
+  model evaluated on every event might trade better at 0 latency, but the QI rule is the
+  event-time version of the dominant feature, and it loses at every latency.
+- **The microprice here is the weighted mid** (level 1 and levels 1–2), not Stoikov's
+  estimated fixed point. LightGBM on imbalance and spread is a nonparametric version of
+  the same idea.
+
+---
+
+# Earlier one-day study (2019-12-30): OFI and queue imbalance
+
 
 One day of NASDAQ TotalView-ITCH (2019-12-30), ten liquid names, replayed through this
 repo's engine. Short answer: **yes, it predicts, and no, it does not pay.** Queue
