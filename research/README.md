@@ -463,3 +463,16 @@ Builds `features`, writes `features_12302019_100ms.csv` (228 MB) next to the inp
 (skipped if present; 26 s), creates `research/.venv` with `uv` from `requirements.txt`, and
 runs `ofi_study.py` (15 s). Tables go to `research/results/` (gitignored, plus
 `report.txt`), figures to `research/figures/`.
+
+## Lockbox result (10302019, 01302020 — never read during development)
+
+Frozen taker config `{"rule":"MODEL","model":"lgbm_STATE","h":"10s","m":2.0,"exit":"flip"}`,
+run once with `research/eval_lockbox.sh 10302019 01302020`, no refitting:
+
+| day | trades | net bps/trade (1 ms) | P&L (100 sh) |
+|---|---:|---:|---:|
+| 10302019 | 0 | — | $0 |
+| 01302020 | 5 | −2.35 | −$48.60 |
+
+Five trades in two days, all at a loss on net. The sample is far too small to say more than
+that the walk-forward conclusion (no taker rule pays after fees) is not contradicted.

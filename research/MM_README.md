@@ -263,3 +263,18 @@ research/.venv/bin/python research/mm_study.py --frozen mp_e0.5 --frozen-univers
 gunzip -c day.gz | ./mm_backtest --spec "qi_0.0 cap=500 qi=0.0" --lat 0,50 --day D \
     --out sum.csv --fills-out fills.csv --fills-for qi_0.0 [--no-cross-fill] -
 ```
+
+## Lockbox result (10302019, 01302020 — never read during development)
+
+Frozen `mp_e0.5 cap=500 edge=0.5` on MSFT INTC AMD CSCO QQQ SPY, run once with
+`research/eval_mm_lockbox.sh 10302019 01302020`, no parameter changes:
+
+| latency | naive $/day (mean ± sd) | frozen $/day (mean ± sd) | days > 0 |
+|---|---:|---:|---:|
+| 0 µs   | −5,120 ± 5,201  | −624 ± 168     | 0/2 |
+| 5 µs   | −5,513 ± 5,281  | −305 ± 120     | 0/2 |
+| 50 µs  | −8,484 ± 7,104  | **−971 ± 1,046** | 0/2 |
+| 500 µs | −12,166 ± 8,401 | −3,371 ± 1,189 | 0/2 |
+
+Per day at 50 µs: −$231 (10302019), −$1,710 (01302020). The dev-day expectation was about
+−$316/day. The microprice filter cuts the naive loss roughly 9×, but nothing is profitable.
