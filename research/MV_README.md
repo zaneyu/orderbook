@@ -288,3 +288,21 @@ go to `research/results/mv/report.md`, which is gitignored.
 - **Fees.** The schedules come from archived price lists and SEC filings. Unverified
   details are listed above. All fees are parameters, and P&L before fees is reported
   alongside so any schedule can be applied.
+
+## Lockbox result (2019-10-30, 2020-01-30; no venue's file read during development)
+
+Run once with `research/eval_mv_lockbox.sh 10302019 01302020`, frozen configs, no refitting.
+Pooled over both days, mark-out P&L:
+
+| hyp | config | latency | fees | $/day | ¢/share | t |
+|---|---|---|---|---:|---:|---:|
+| H2 | `nasdaq_qi9_10s` | 50 µs | base | −248 | −0.40 | −3.7 |
+| H3 | `BX_exec_onetick_100ms` | 0 µs | base | +31 | +0.05 | 0.1 |
+| H3 | `BX_exec_onetick_100ms` | 50 µs | base | −57 | −0.28 | −2.0 |
+| H3 | `BX_exec_onetick_100ms` | 50 µs | best | +11 | +0.06 | 1.0 |
+| H4 | `NASDAQ-after-BX_exec_onetick_10s` | 50 µs | base | −1,736 | −0.39 | −8.7 |
+
+Round-trip P&L is negative for every config, latency, and fee tier. The dev-day conclusion
+holds: stale small-venue quotes carry a real edge at zero latency, but at 50 µs others have
+taken most of it and the base-tier fee takes the rest. Only BX's top-tier credit (≈15M sh/day
+of volume, far beyond these strategies) makes the mark-out barely positive, and not significantly.
