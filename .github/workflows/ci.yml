@@ -49,6 +49,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 6.0.2  # pinned: "latest" drifted and broke the link (undefined operator new)
       - name: compile engine + bindings to wasm
         run: bash web/build-wasm.sh  # bash, not ./: robust to a lost executable bit
       - name: typecheck + build the app

@@ -3,8 +3,8 @@
 // study of itch/mv_study.hpp. Writes CSVs for research/mv/ and prints a validation
 // and clock-sync summary.
 //
-//   ./mv_study --venue NASDAQ=12302019.NASDAQ_ITCH50.gz --venue BX=20191230.BX_ITCH_50.gz \
-//              --venue PSX=20191230.PSX_ITCH_50.gz \
+//   ./mv_study --venue NASDAQ=12302019.NASDAQ_ITCH50.gz --venue BX=20191230.BX_ITCH_50.gz
+//              --venue PSX=20191230.PSX_ITCH_50.gz
 //              [--grid grid.csv] [--stale stale.csv] [--qi qi.csv] [--clock clock_prefix]
 //
 // The first --venue is the reference (main) book; the second is the execution venue
