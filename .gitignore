@@ -25,6 +25,9 @@ queue_sim
 features
 /test_mm_sim
 mm_backtest
+mv_study
+alloc_check
+/test_multi_venue
 
 # research: venv and generated tables (figures are committed; feature CSVs live outside the repo)
 research/.venv/

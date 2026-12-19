@@ -1,0 +1,240 @@
+{
+  "rule": "max mean daily net P&L over the 5 dev days at 50 us, base fees, mark-out, >= 20 trades/day",
+  "dev_days": [
+    "01302019",
+    "03272019",
+    "07302019",
+    "08302019",
+    "12302019"
+  ],
+  "H2": {
+    "hypothesis": "H2",
+    "name": "nasdaq_qi9_10s",
+    "config": {
+      "src": 0,
+      "theta": 9,
+      "h": 2
+    },
+    "primary_latency_us": 50,
+    "fee_tier": "base",
+    "metric": "mark-out to the combined mid, net of the entry venue's taker fee",
+    "clip_shares": 100,
+    "dev_record": {
+      "trades": 2032.0,
+      "trades_day": 406.4,
+      "mean_daily": -90.02264,
+      "sd_daily": 46.826163300050546,
+      "pos_days": 0.0,
+      "per_share": -0.0022219911932547447,
+      "bps": -0.5589728214103756,
+      "win": 0.44143700787401574,
+      "t": -1.9418286224173695,
+      "p": 0.052157850627435054,
+      "gross_per_share": -0.0021179136307090812
+    },
+    "bonferroni_p": 1.0,
+    "configs_compared_at_primary": 24,
+    "out_of_sample_selection": {
+      "base_markout": {
+        "lodo": {
+          "mean_daily_pnl": -119.89863999999997,
+          "trades_day": 350.8,
+          "cfgs": [
+            "combined_qi9_10s",
+            "combined_qi9_1s",
+            "nasdaq_qi9_10s"
+          ]
+        },
+        "wf": {
+          "mean_daily_pnl": -111.52575,
+          "trades_day": 252.0,
+          "cfgs": [
+            "combined_qi9_10s",
+            "nasdaq_qi9_10s"
+          ]
+        }
+      },
+      "best_markout": {
+        "lodo": {
+          "mean_daily_pnl": -91.84002000000002,
+          "trades_day": 517.2,
+          "cfgs": [
+            "combined_qi8_10s",
+            "nasdaq_qi9_10s"
+          ]
+        },
+        "wf": {
+          "mean_daily_pnl": -1.5083500000000178,
+          "trades_day": 289.0,
+          "cfgs": [
+            "nasdaq_qi9_10s"
+          ]
+        }
+      },
+      "base_roundtrip": {
+        "lodo": {
+          "mean_daily_pnl": -338.6164,
+          "trades_day": 294.4,
+          "cfgs": [
+            "combined_qi9_10s"
+          ]
+        },
+        "wf": {
+          "mean_daily_pnl": -272.17152500000003,
+          "trades_day": 243.25,
+          "cfgs": [
+            "combined_qi9_10s"
+          ]
+        }
+      }
+    }
+  },
+  "H3": {
+    "hypothesis": "H3",
+    "name": "BX_exec_onetick_100ms",
+    "config": {
+      "venue": 1,
+      "trig": "exec",
+      "univ": "onetick",
+      "h": 0
+    },
+    "primary_latency_us": 50,
+    "fee_tier": "base",
+    "metric": "mark-out to the combined mid, net of the entry venue's taker fee",
+    "clip_shares": 100,
+    "dev_record": {
+      "trades": 854.0,
+      "trades_day": 170.8,
+      "mean_daily": -9.532440000000001,
+      "sd_daily": 24.622637404084077,
+      "pos_days": 2.0,
+      "per_share": -0.000640053178631859,
+      "bps": -0.02844365187256833,
+      "win": 0.4414519906323185,
+      "t": -1.1138704716237287,
+      "p": 0.2653347588355174,
+      "gross_per_share": -0.0005162087395589932
+    },
+    "bonferroni_p": 1.0,
+    "configs_compared_at_primary": 24,
+    "out_of_sample_selection": {
+      "base_markout": {
+        "lodo": {
+          "mean_daily_pnl": -9.532440000000001,
+          "trades_day": 170.8,
+          "cfgs": [
+            "BX_exec_onetick_100ms"
+          ]
+        },
+        "wf": {
+          "mean_daily_pnl": -30.036175000000004,
+          "trades_day": 178.25,
+          "cfgs": [
+            "BX_all_onetick_10s",
+            "BX_exec_onetick_100ms",
+            "BX_exec_onetick_10s"
+          ]
+        }
+      },
+      "best_markout": {
+        "lodo": {
+          "mean_daily_pnl": -7.08078000000001,
+          "trades_day": 438.4,
+          "cfgs": [
+            "BX_all_onetick_10s",
+            "BX_all_onetick_1s",
+            "BX_exec_onetick_100ms"
+          ]
+        },
+        "wf": {
+          "mean_daily_pnl": -18.921625000000006,
+          "trades_day": 297.25,
+          "cfgs": [
+            "BX_all_onetick_10s",
+            "BX_exec_onetick_10s"
+          ]
+        }
+      },
+      "base_roundtrip": {
+        "lodo": {
+          "mean_daily_pnl": -168.63029999999998,
+          "trades_day": 159.0,
+          "cfgs": [
+            "BX_exec_onetick_100ms",
+            "BX_exec_onetick_10s"
+          ]
+        },
+        "wf": {
+          "mean_daily_pnl": -117.879225,
+          "trades_day": 109.75,
+          "cfgs": [
+            "BX_exec_onetick_10s"
+          ]
+        }
+      }
+    }
+  },
+  "H4": {
+    "hypothesis": "H4",
+    "name": "NASDAQ-after-BX_exec_onetick_10s",
+    "config": {
+      "venue": 1,
+      "trig": "exec",
+      "univ": "onetick",
+      "h": 2
+    },
+    "primary_latency_us": 50,
+    "fee_tier": "base",
+    "metric": "mark-out to the combined mid, net of the entry venue's taker fee",
+    "clip_shares": 100,
+    "dev_record": {
+      "trades": 23002.0,
+      "trades_day": 4600.4,
+      "mean_daily": -2134.508400000007,
+      "sd_daily": 573.8126750667819,
+      "pos_days": 0.0,
+      "per_share": -0.004696059549628885,
+      "bps": -0.8077269399843577,
+      "win": 0.41835492565863835,
+      "t": -21.14981981124378,
+      "p": 2.7699776203096878e-99,
+      "gross_per_share": -0.0016960595496288847
+    },
+    "bonferroni_p": 1.0,
+    "configs_compared_at_primary": 12,
+    "out_of_sample_selection": {
+      "base_markout": {
+        "lodo": {
+          "mean_daily_pnl": -2134.508400000007,
+          "trades_day": 4600.4,
+          "cfgs": [
+            "NASDAQ-after-BX_exec_onetick_10s"
+          ]
+        },
+        "wf": {
+          "mean_daily_pnl": -2019.124500000007,
+          "trades_day": 4181.5,
+          "cfgs": [
+            "NASDAQ-after-BX_exec_onetick_10s"
+          ]
+        }
+      },
+      "base_roundtrip": {
+        "lodo": {
+          "mean_daily_pnl": -5439.018000000006,
+          "trades_day": 4600.4,
+          "cfgs": [
+            "NASDAQ-after-BX_exec_onetick_10s"
+          ]
+        },
+        "wf": {
+          "mean_daily_pnl": -5060.134800000007,
+          "trades_day": 4181.5,
+          "cfgs": [
+            "NASDAQ-after-BX_exec_onetick_10s"
+          ]
+        }
+      }
+    }
+  }
+}

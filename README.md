@@ -246,6 +246,21 @@ latencies, with leave-one-day-out and walk-forward selection:
 
 A frozen config and `research/eval_mm_lockbox.sh` are ready for the held-out days.
 
+## Research: does adding BX and PSX help?
+
+[`research/MV_README.md`](research/MV_README.md) replays Nasdaq, BX and PSX together.
+`itch/multi_venue.hpp` merges the three feeds by timestamp and builds a combined book with
+per-venue attribution. `./mv_study` measures stale quotes and inverted-venue fills on the
+merged stream at 0 / 50 µs / 1 ms. Over the five dev days:
+- The combined book predicts the Nasdaq mid slightly better than Nasdaq's own book
+  (+0.1-0.6 pp R²).
+- Taking BX on a QI signal loses money.
+- Small-venue quotes left at Nasdaq's old price pay only at zero latency. By 50 µs others
+  have taken the profitable ones.
+- 0 of 60 strategy configs are net-positive at 50 µs with base-tier fees.
+
+Frozen configs and `research/eval_mv_lockbox.sh` are ready for the held-out days.
+
 ## Design
 
 An **array-indexed price ladder**. Prices are integer ticks in `[0, num_ticks)`. Each
@@ -317,10 +332,14 @@ itch/               itch.hpp          NASDAQ TotalView-ITCH 5.0 stream parser
                     queue_sim.hpp     phantom-order queue-position simulator
                     features.hpp      fixed-clock OFI / queue-imbalance feature sampler
                     mm_sim.hpp        passive market-making backtester (phantom quotes, latency)
+                    multi_venue.hpp   k-way merged replay of several venues + combined book
+                    mv_study.hpp      stale-quote / inverted-venue / clock measurements on it
 tools/              itch_replay.cpp   full-day replay: throughput + validation report
                     queue_sim.cpp     fill-probability study -> table + per-trial CSV
                     features.cpp      100 ms feature grid -> CSV for research/
                     mm_backtest.cpp   strategy grid over a day -> per-symbol P&L decomposition
+                    mv_study.cpp      Nasdaq+BX+PSX merged replay -> CSV for research/mv
+                    alloc_check.cpp   which allocation rule (FIFO / pro rata) a venue's fills follow
 tests/              test_orderbook.cpp   differential fuzz + unit scenarios
                     test_occupancy.cpp   bitmap vs brute force
                     test_flat_id_map.cpp map vs unordered_map
@@ -329,6 +348,7 @@ tests/              test_orderbook.cpp   differential fuzz + unit scenarios
                     test_features.cpp    hand-computed OFI/MLOFI, touch flows, hidden fills,
                                          probes, QI triggers, grid no-look-ahead
                     test_mm_sim.cpp      queue fills, latency, priority, accounting, vs QueueSim
+                    test_multi_venue.cpp merge order/ties, combined BBO, stale windows, QI triggers
                     reference_book.hpp   naive oracle (std::map/deque)
                     framework.hpp        tiny zero-dep test harness
 bench/              bench.cpp         rest / cancel / match / sweep / mixed + percentiles
@@ -336,6 +356,8 @@ research/           ofi_study.py      OFI / QI predictability + tradability stud
                     mm_study.py       market-making grid: LODO / walk-forward (MM_README.md)
                     taker/            five-day walk-forward taker study (run.sh, per stage)
                     eval_lockbox.sh   frozen taker config on held-out days, no refitting
+                    mv/               three-venue study (MV_README.md, MV_HYPOTHESES.md)
+                    eval_mv_lockbox.sh frozen multi-venue configs on held-out days
 ```
 
 ## Scope & non-goals

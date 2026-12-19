@@ -1,0 +1,29 @@
+{
+  "units": "$/share for securities priced >= $1. take: what a liquidity taker pays (negative = the venue pays the taker a credit). base = no volume tier; best = the venue's best published taker tier. Tape C = Nasdaq-listed (AAPL MSFT INTC AMD NVDA TSLA CSCO QQQ FB), Tape B = SPY.",
+  "take": {
+    "NASDAQ": [
+      {"from": "2019-01-01", "to": "2020-12-31", "base": 0.0030, "best": 0.0029,
+       "src": "Nasdaq price list (PriceListTrading2), Wayback 20190108211435, 20190712021526, 20191203100555"}
+    ],
+    "BX": [
+      {"from": "2019-01-02", "to": "2019-07-10", "base": -0.0001, "best": {"A": -0.0018, "B": -0.0019, "C": -0.0018},
+       "src": "SR-BX-2018-069 (FR doc 2019-01420, eff. 2019-01-02); bx_pricing Wayback 20190502115601"},
+      {"from": "2019-07-11", "to": "2019-09-11", "base": 0.0003, "best": -0.0027,
+       "src": "SR-BX-2019-026 (FR doc 2019-16093, eff. 2019-07-11); bx_pricing Wayback 20190722020700"},
+      {"from": "2019-09-12", "to": "2019-12-10", "base": 0.0005, "best": {"A": -0.0031, "B": -0.0031, "C": -0.0017},
+       "src": "SR-BX-2019-031 (FR doc 2019-23277); bx_pricing Wayback 20190922192924, 20191122201249"},
+      {"from": "2019-12-11", "to": "2020-12-31", "base": 0.0007, "best": {"A": -0.0029, "B": -0.0029, "C": -0.0028},
+       "src": "SR-BX-2019-045 (FR doc 2019-27456, filed 2019-12-11); 2020 assumed unchanged (a July 2020 snapshot matches)"}
+    ],
+    "PSX": [
+      {"from": "2019-01-01", "to": "2019-04-30", "base": 0.0030, "best": {"A": 0.0028, "B": 0.0028, "C": 0.0029},
+       "src": "psx_pricing Wayback 20190502115602"},
+      {"from": "2019-05-01", "to": "2019-09-11", "base": 0.0030, "best": 0.0029,
+       "src": "SR-Phlx-2019-19 (FR doc 2019-10512, eff. 2019-05-01); psx_pricing Wayback 20190722020550"},
+      {"from": "2019-09-12", "to": "2020-12-31", "base": 0.0030, "best": 0.0024,
+       "src": "SR-Phlx-2019-35/-36; psx_pricing Wayback 20190922192709; 2020 assumed unchanged"}
+    ]
+  },
+  "bx_take_sensitivity": [0.0007, 0.0005, 0.0003, 0.0, -0.0001, -0.0010, -0.0015, -0.0018, -0.0020, -0.0025, -0.0029, -0.0031],
+  "psx_take_sensitivity": [0.0030, 0.0028, 0.0024, 0.0020, 0.0010, 0.0]
+}
