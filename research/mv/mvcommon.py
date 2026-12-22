@@ -7,7 +7,7 @@ import os
 from datetime import date
 from pathlib import Path
 
-DATA = Path(os.environ.get("ORDERBOOK_DATA", "/Users/zaneyu/orderbook-data"))
+DATA = Path(os.environ.get("ORDERBOOK_DATA", Path.home() / "orderbook-data"))
 OUT = DATA / "mv"                            # parquet intermediates (outside the repo)
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE.parent / "results" / "mv"      # gitignored tables

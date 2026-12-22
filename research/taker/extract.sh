@@ -5,7 +5,7 @@
 # Lockbox days are refused unless LOCKBOX_EVAL=1 (set only by research/eval_lockbox.sh).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-DATA=${ORDERBOOK_DATA:-/Users/zaneyu/orderbook-data}
+DATA=${ORDERBOOK_DATA:-$HOME/orderbook-data}
 PY=research/.venv/bin/python
 mkdir -p "$DATA/taker"
 make -s tools >/dev/null

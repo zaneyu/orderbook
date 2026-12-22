@@ -3,6 +3,8 @@
 ob_tests
 ob_bench
 ob_asan
+ob_ubsan
+*.dSYM/
 *.o
 *.out
 a.out

@@ -2,7 +2,7 @@
 # Evaluate the frozen taker strategy (research/frozen_taker.json + research/taker/frozen/)
 # on the given days: extraction + feature build + prediction + backtest, NO refitting.
 #   research/eval_lockbox.sh 10302019 01302020
-# Expects $ORDERBOOK_DATA/<MMDDYYYY>.NASDAQ_ITCH50.gz (default /Users/zaneyu/orderbook-data).
+# Expects $ORDERBOOK_DATA/<MMDDYYYY>.NASDAQ_ITCH50.gz (default ~/orderbook-data).
 set -euo pipefail
 [ $# -ge 1 ] || { echo "usage: research/eval_lockbox.sh MMDDYYYY [MMDDYYYY ...]" >&2; exit 2; }
 cd "$(dirname "$0")/.."
@@ -14,7 +14,7 @@ if [ ! -x "$PY" ]; then
 fi
 research/taker/extract.sh "$@"
 for DAY in "$@"; do
-  [ -f "${ORDERBOOK_DATA:-/Users/zaneyu/orderbook-data}/taker/feat_$DAY.parquet" ] || \
+  [ -f "${ORDERBOOK_DATA:-$HOME/orderbook-data}/taker/feat_$DAY.parquet" ] || \
     $PY research/taker/build_features.py "$DAY"
 done
 $PY research/taker/eval_frozen.py "$@"

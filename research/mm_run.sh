@@ -4,7 +4,7 @@
 # Writes research/results/mm/grid_<day>.csv. Refuses the lockbox days.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-DATA=${ITCH_DIR:-/Users/zaneyu/orderbook-data}
+DATA=${ITCH_DIR:-$HOME/orderbook-data}
 DAYS=("$@")
 [ ${#DAYS[@]} -gt 0 ] || DAYS=(01302019 03272019 07302019 08302019 12302019)
 for d in "${DAYS[@]}"; do

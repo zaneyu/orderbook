@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-DATA = Path(os.environ.get("ORDERBOOK_DATA", "/Users/zaneyu/orderbook-data"))
+DATA = Path(os.environ.get("ORDERBOOK_DATA", Path.home() / "orderbook-data"))
 OUT = DATA / "taker"                      # parquet intermediates (large, outside the repo)
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE.parent / "results" / "taker"   # gitignored tables

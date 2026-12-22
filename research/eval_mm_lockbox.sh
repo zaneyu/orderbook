@@ -2,12 +2,12 @@
 # Evaluate the FROZEN market-making config (research/frozen_mm.cfg) on held-out days,
 # with no parameter changes. Also runs the fixed naive baseline for reference.
 #   research/eval_mm_lockbox.sh 10302019 01302020
-# Data: $ITCH_DIR/<MMDDYYYY>.NASDAQ_ITCH50.gz (default /Users/zaneyu/orderbook-data),
+# Data: $ITCH_DIR/<MMDDYYYY>.NASDAQ_ITCH50.gz (default ~/orderbook-data),
 # streamed with gunzip -c. Output: research/results/mm_lockbox/<day>.csv + a table.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ $# -gt 0 ] || { echo "usage: $0 MMDDYYYY [MMDDYYYY ...]" >&2; exit 2; }
-DATA=${ITCH_DIR:-/Users/zaneyu/orderbook-data}
+DATA=${ITCH_DIR:-$HOME/orderbook-data}
 CFG=research/frozen_mm.cfg
 SPEC=$(sed -n 's/^spec=//p' "$CFG")
 SYMBOLS=$(sed -n 's/^symbols=//p' "$CFG")

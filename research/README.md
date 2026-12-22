@@ -4,7 +4,7 @@ Five development days of TotalView-ITCH (2019-01-30, 03-27, 07-30, 08-30, 12-30)
 ten names (AAPL MSFT INTC AMD NVDA TSLA CSCO QQQ SPY FB), a much richer feature set, ridge
 and LightGBM, and a taker backtest that prices latency against the real event stream.
 Two further days (2019-10-30, 2020-01-30) are a lockbox: never read during development,
-to be scored once with the frozen config below.
+scored once with the frozen config below ([result](#lockbox-result-10302019-01302020--never-read-during-development)).
 
 **Result.** The richer features and gradient boosting do predict better out of sample:
 pooled 1 s R^2 goes from 2.2% with queue imbalance alone to 4.4% with LightGBM on
@@ -186,7 +186,7 @@ research/taker/run.sh freeze
 research/taker/run.sh report       # results/taker/report.md (all tables), figures/taker_*.png
 ```
 
-`ORDERBOOK_DATA` defaults to `/Users/zaneyu/orderbook-data`. Lockbox days are refused by
+`ORDERBOOK_DATA` defaults to `~/orderbook-data`. Lockbox days are refused by
 every stage unless `LOCKBOX_EVAL=1`, which only `eval_lockbox.sh` sets.
 
 ## Caveats

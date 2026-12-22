@@ -1,11 +1,19 @@
 # orderbook
 
-**A price-time-priority limit order book / matching engine in C++20** — header-only,
-**zero engine allocations on the hot path after sized construction** (measured, envelope
-and all — see below), checked against a naive reference by differential fuzzing, and
-**validated against NASDAQ itself**: a full TotalView-ITCH day (268.7M messages)
-replays at 12.7M msgs/s with 100.0000% front-of-queue fidelity on the 287k executions
-whose queues are publicly reconstructible.
+A limit order book and matching engine in C++20 (header-only, no dependencies), checked
+against real NASDAQ data, and three trading studies built on it.
+
+| Question | Answer |
+|---|---|
+| Is the engine correct? | On a full NASDAQ day, it rebuilt the books of ten stocks and agreed with the exchange on which order was first in the queue for **286,725 of 286,725** executions. That leaves out the first five minutes and price levels whose true order the public feed hides; with those levels, 99.32%. |
+| Is it fast? | 48 ns to rest an order and 61 ns per fill (synthetic, one core, warm cache). The replay parses 12.7M messages/s, building ten books. |
+| Can order flow predict the next price move? | **Yes**, weakly: 4.4% out-of-sample R² at one second. |
+| Can you trade on that by crossing the spread? | **No.** 0 of 112 rules make money after fees, even at zero latency. |
+| Can you trade on it by quoting? | **No** at 50 µs: −$971/day on two held-out days. |
+| Does adding two more exchanges (BX, PSX) help? | It predicts slightly better (+0.1 to +0.6 points of R²) but **does not trade**: 0 of 60 strategies are profitable at 50 µs with base-tier fees. |
+
+Each study froze its final strategies, then ran them once on two days kept out of development.
+[What those runs showed](#held-out-results).
 
 **▶ Live demo: https://orderbook.pages.dev** — the same engine compiled to WebAssembly,
 matching a simulated market in your browser, with two applications built on top of it:
@@ -104,7 +112,7 @@ and reused ids, taker tags colliding with resting ids — and half the modifies 
 order's own price to exercise the in-place-decrease branch that uniform draws hit with
 p≈1/4096. 180,000 ops across three fixed seeds locally; CI adds a **run-varying seed**
 (printed on divergence for reproduction) so it explores a new trajectory every push.
-56 test cases across five suites, plus the same differential treatment for the
+116 test cases across eight suites, plus the same differential treatment for the
 supporting data structures (including a hash-flood test that inverts the finalizer
 exactly the way an attacker would, and fails if the hash seed is ever dropped):
 
@@ -113,9 +121,10 @@ exactly the way an attacker would, and fails if the hash seed is ever dropped):
 - `test_flat_id_map`— the flat hash map vs `std::unordered_map`
 - `test_alloc_audit`— the engine's allocation envelope (see above)
 - `test_itch`       — the ITCH parser / book builder / queue simulator (below)
+- `test_features`, `test_mm_sim`, `test_multi_venue` — the simulators behind the studies
 
 ```bash
-make test    # all five suites, incl. the differential fuzz  -> SUCCESS
+make test    # all eight suites, incl. the differential fuzz  -> SUCCESS
 ```
 
 CI runs the full 180k-op fuzz in the Release job, every suite under **ASan + UBSan**
@@ -219,13 +228,13 @@ The predicted move sits inside the half-spread: a cost-aware taker rule loses mo
 test period at every horizon and every fee down to zero, and passive fills are adversely
 selected.
 
-A five-day follow-up (walk-forward by day, lockbox days held out) widens the feature set:
+A five-day follow-up (walk-forward by day) widens the feature set:
 multi-level OFI, touch add/cancel/execute flows, hidden executions, trade-sign
 persistence and cross-asset ETF/component terms. It adds LightGBM and backtests the
 taker against the real event stream at 0 / 50 µs / 1 ms / 100 ms latency. Prediction
 improves (pooled 1 s OOS R² 2.2% → 4.4%; SPY/QQQ lead the components by about a second).
-Trading on it does not pay: 0 of 112 taker rules make money after fees on the held-out
-days, even at zero latency, because the strongest forecasts cover at most about a third
+Trading on it does not pay: 0 of 112 taker rules make money after fees on the walk-forward
+test days, even at zero latency, because the strongest forecasts cover at most about a third
 of a round trip. See [`research/README.md`](research/README.md) and
 `research/HYPOTHESES.md`.
 
@@ -244,7 +253,7 @@ latencies, with leave-one-day-out and walk-forward selection:
 - Queue-imbalance and microprice filters reach a small positive edge only at ≤ 5 µs.
 - Nothing is net-positive out of sample at 50 µs.
 
-A frozen config and `research/eval_mm_lockbox.sh` are ready for the held-out days.
+The frozen config then lost on both held-out days ([below](#held-out-results)).
 
 ## Research: does adding BX and PSX help?
 
@@ -259,7 +268,26 @@ merged stream at 0 / 50 µs / 1 ms. Over the five dev days:
   have taken the profitable ones.
 - 0 of 60 strategy configs are net-positive at 50 µs with base-tier fees.
 
-Frozen configs and `research/eval_mv_lockbox.sh` are ready for the held-out days.
+## Held-out results
+
+Two days (2019-10-30 and 2020-01-30) were kept out of development. Each frozen strategy
+was then run on them once, with no refitting. The three-venue study came last and reused
+the same two days, so its test is less independent than the other two.
+
+| Study | Frozen strategy | Held-out result |
+|---|---|---|
+| Crossing the spread | LightGBM forecast, 10 s horizon, 1 ms latency | 5 trades, −$48.60 in total |
+| Quoting | Microprice filter, 50 µs | −$971/day, down on both days |
+| Three venues | Trade on BX in the direction Nasdaq's queue leans, 50 µs | −$248/day |
+| Three venues | Take stale BX quotes, 50 µs | −$57/day |
+| Three venues | Take Nasdaq quotes after BX moves, 50 µs | −$1,736/day |
+
+The three-venue rows use base-tier fees. Two days are too few to measure how much each
+strategy loses, and five trades say almost nothing. No frozen strategy made money beyond
+noise. The stale-BX rule was slightly positive in two reported variants: +$31/day at zero
+latency (t = 0.1), and +$11/day at 50 µs with BX's top-tier credit (t = 1.0), which needs
+about 15M shares a day. The prediction results (R²) were not re-tested on these days. Full tables: [taker](research/README.md),
+[quoting](research/MM_README.md), [three venues](research/MV_README.md).
 
 ## Design
 
