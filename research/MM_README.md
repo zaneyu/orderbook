@@ -153,8 +153,8 @@ days; Holm across the six families):
 **Multiple testing.** At 50 µs, 1 of 94 candidates has a positive in-sample mean and
 none has positive mean edge. The best in-sample daily Sharpe (0.48) is far below the
 2.22 expected from the maximum of 94 zero-edge candidates with the observed dispersion
-(Bailey–López de Prado). Bonferroni on its p-value gives 1.0. Nothing needs haircutting
-because nothing is positive to begin with.
+(Bailey–López de Prado). Bonferroni on its p-value gives 1.0. The one positive mean is
+well inside what chance gives, so there is no result here to haircut.
 
 ### 3. Frozen candidate: `mp_e0.5`, one-tick names
 

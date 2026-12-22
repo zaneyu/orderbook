@@ -6,7 +6,7 @@ against real NASDAQ data, and three trading studies built on it.
 | Question | Answer |
 |---|---|
 | Is the engine correct? | On a full NASDAQ day, it rebuilt the books of ten stocks and agreed with the exchange on which order was first in the queue for **286,725 of 286,725** executions. That leaves out the first five minutes and price levels whose true order the public feed hides; with those levels, 99.32%. |
-| Is it fast? | 48 ns to rest an order and 61 ns per fill (synthetic, one core, warm cache). The replay parses 12.7M messages/s, building ten books. |
+| Is it fast? | 48 ns to rest an order and 61 ns per fill (synthetic, one core, warm cache). The replay reads a 268.7M-message day in 21 s while building ten books; about 8 s of that is its own CPU time, the rest is waiting for `gunzip`. |
 | Can order flow predict the next price move? | **Yes**, weakly: 4.4% out-of-sample R² at one second. |
 | Can you trade on that by crossing the spread? | **No.** 0 of 112 rules make money after fees, even at zero latency. |
 | Can you trade on it by quoting? | **No** at 50 µs: −$971/day on two held-out days. |
@@ -190,8 +190,8 @@ gunzip -c 12302019.NASDAQ_ITCH50.gz | ./itch_replay -      # sample days: emi.na
 
 Full day of 2019-12-30, ten liquid symbols (AAPL MSFT INTC AMD NVDA TSLA CSCO QQQ SPY FB):
 
-- **268,744,780 messages in 21.2 s — 12.7M msgs/s** through parse + book build
-  (single core, fed from a `gunzip` pipe).
+- **268,744,780 messages in 21.2 s, or 12.7M msgs/s**, through `gunzip`, parsing and book
+  building. `gunzip` is the bottleneck: in a 22.6 s rerun the replay used 7.8 s of CPU.
 - **Front-of-queue fidelity: 286,725 / 286,725 = 100.0000%.** Before applying each
   regular-hours execution, the replay asserts the executed order is *exactly* the order
   our book holds at the head of the best-price FIFO — price-time priority validated
@@ -224,7 +224,7 @@ the venue's state so the error does not carry into later runs. Same day:
   (99.73%). All 481 misses are `wrong maker` on levels holding a released order, where the
   venue filled an older-ref (earlier-entry) order ahead of our head. No wrong-qty,
   wrong-price, extra or missing fills. Book state after each exact run matched the
-  decrease path every time. Full replay in match mode: ~22 s, ~12M msgs/s.
+  decrease path every time. Full replay in match mode: ~22 s, also limited by `gunzip`.
 
 ## Queue-position simulator: P(fill) from real L3 flow
 
