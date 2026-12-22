@@ -3,6 +3,7 @@
 // simulator (hand-computed scenarios for every fill/expiry rule).
 #include <cstdint>
 #include <cstdio>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -634,6 +635,261 @@ TEST(queue_sim_expires_at_horizon_without_late_fills) {
     CHECK_EQ(t.remaining, std::uint32_t{100});
     CHECK_EQ(t.t_done, 27 * SEC);  // t0 (17s) + horizon (10s)
     CHECK(!t.open);
+}
+
+// -------------------------------------------------------------- malformed input
+// Fuzz over Reader + BookBuilder: a mostly valid random feed, then damaged messages,
+// length prefixes and stream ends. Fixed seed, so any failure replays. The real checks
+// are the sanitizers (CI builds this file with ASan + UBSan).
+
+namespace {
+
+using Msg = std::vector<std::uint8_t>;  // one message without its length prefix
+
+struct FeedGen {
+    struct Live {
+        std::uint16_t locate;
+        std::uint64_t ref;
+        char side;
+        std::uint32_t qty, price4;
+    };
+    std::mt19937_64& rng;
+    std::vector<Msg> msgs;
+    std::vector<Live> live;  // in arrival order
+    std::uint64_t ts = 1 * SEC, next_ref = 1, match = 1;
+
+    std::uint64_t pick(std::uint64_t n) { return rng() % n; }
+    void take(const Stream& s) { msgs.emplace_back(s.bytes.begin() + 2, s.bytes.end()); }
+    // bids and asks mostly sit either side of $100, sometimes through each other
+    std::uint32_t price(char side) {
+        const std::uint32_t tick = (side == 'B' ? 9990 : 10001) + static_cast<std::uint32_t>(pick(10));
+        return (pick(40) == 0 ? 20001 - tick : tick) * 100;
+    }
+
+    void add() {
+        const auto locate = static_cast<std::uint16_t>(1 + pick(3));  // 3 = untracked
+        const char side = pick(2) ? 'B' : 'S';
+        const Live o{locate, next_ref++, side, static_cast<std::uint32_t>(1 + pick(500)), price(side)};
+        Stream s;
+        s.add(o.locate, ts, o.ref, o.side, o.qty, "X", o.price4);
+        take(s);
+        if (pick(10) == 0) {  // 'F': same layout plus a 4-byte MPID
+            msgs.back()[0] = 'F';
+            msgs.back().resize(40, ' ');
+        }
+        live.push_back(o);
+    }
+
+    // One aggressor: fills in price-time order against one side of one book.
+    void sweep() {
+        const Live pivot = live[pick(live.size())];
+        for (std::uint64_t k = 1 + pick(4); k > 0; --k) {
+            std::size_t best = live.size();
+            for (std::size_t i = 0; i < live.size(); ++i) {
+                const Live& o = live[i];
+                if (o.locate != pivot.locate || o.side != pivot.side) continue;
+                if (best == live.size() ||
+                    (o.side == 'B' ? o.price4 > live[best].price4 : o.price4 < live[best].price4))
+                    best = i;
+            }
+            if (best == live.size()) return;
+            if (pick(5) == 0) best = pick(live.size());  // out of priority
+            Live& o = live[best];
+            const std::uint32_t n = pick(3) ? o.qty : static_cast<std::uint32_t>(1 + pick(o.qty));
+            Stream s;
+            s.exec(o.locate, ts, o.ref, n, match++);
+            take(s);
+            o.qty -= n;
+            if (o.qty == 0) live.erase(live.begin() + static_cast<std::ptrdiff_t>(best));
+        }
+    }
+
+    void step() {
+        ts += pick(4) ? 1000 : 0;
+        if (pick(200) == 0) ts += 400 * SEC;  // past the open window
+        if (live.empty() || pick(100) < 45) return add();
+        const std::size_t i = pick(live.size());
+        const Live o = live[i];
+        Stream s;
+        switch (pick(7)) {
+            case 0: return sweep();
+            case 1: s.exec_c(o.locate, ts, o.ref, 1, price(o.side)); break;
+            case 2: s.cancel(o.locate, ts, o.ref, static_cast<std::uint32_t>(1 + pick(o.qty))); break;
+            case 3:
+                s.del(o.locate, ts, o.ref);
+                live.erase(live.begin() + static_cast<std::ptrdiff_t>(i));
+                break;
+            case 4: {
+                const Live r{o.locate, next_ref++, o.side, static_cast<std::uint32_t>(1 + pick(500)), price(o.side)};
+                s.replace(o.locate, ts, o.ref, r.ref, r.qty, r.price4);
+                live.erase(live.begin() + static_cast<std::ptrdiff_t>(i));
+                live.push_back(r);
+                break;
+            }
+            case 5: {  // 'P': hidden execution
+                Wire w; w.u8('P'); w.u16(o.locate); w.u16(0); w.u48(ts); w.u64(0); w.u8('B');
+                w.u32(o.qty); w.str8("X"); w.u32(o.price4); w.u64(match++);
+                s.put(w);
+                break;
+            }
+            default: return add();
+        }
+        take(s);
+    }
+
+    void build(std::size_t n) {
+        Stream head;
+        head.dir(1, "AAPL");
+        head.dir(2, "MSFT");
+        head.dir(3, "ZZZZ");
+        head.sys(ts, 'Q');
+        std::size_t at = 0;
+        while (at < head.bytes.size()) {
+            const std::size_t len = (std::size_t{head.bytes[at]} << 8) | head.bytes[at + 1];
+            const auto from = head.bytes.begin() + static_cast<std::ptrdiff_t>(at + 2);
+            msgs.emplace_back(from, from + static_cast<std::ptrdiff_t>(len));
+            at += 2 + len;
+        }
+        while (msgs.size() < n) step();
+    }
+
+    // Damage one message; its length prefix is written from the damaged size.
+    void mutate(Msg& m) {
+        static const char kTypes[] = "SRHAFECXDUPQ";
+        switch (pick(6)) {
+            case 0:  // random bytes, type byte included
+                for (std::uint64_t k = 1 + pick(4); k > 0; --k)
+                    m[pick(m.size())] = static_cast<std::uint8_t>(rng());
+                break;
+            case 1: m.resize(1 + pick(m.size())); break;  // short
+            case 2:                                       // long
+                for (std::uint64_t k = 1 + pick(32); k > 0; --k) m.push_back(static_cast<std::uint8_t>(rng()));
+                break;
+            case 3: {  // another type at its correct length: garbage reaches the decoder
+                const char t = kTypes[pick(sizeof(kTypes) - 1)];
+                m.resize(expected_len(t), static_cast<std::uint8_t>(rng()));
+                m[0] = static_cast<std::uint8_t>(t);
+                break;
+            }
+            case 4: {  // saturate or zero a field
+                const std::size_t from = pick(m.size());
+                const auto v = static_cast<std::uint8_t>(pick(2) ? 0xFF : 0x00);
+                for (std::size_t i = from; i < m.size() && i < from + 1 + pick(8); ++i)
+                    if (i > 0) m[i] = v;
+                break;
+            }
+            default: {  // reuse another message's order ref (duplicates, cross-symbol)
+                const Msg& other = msgs[pick(msgs.size())];
+                if (m.size() >= 19 && other.size() >= 19)
+                    std::copy(other.begin() + 11, other.begin() + 19, m.begin() + 11);
+                break;
+            }
+        }
+    }
+
+    // Frame the messages, then damage the framing.
+    std::vector<std::uint8_t> bytes() {
+        std::vector<std::uint8_t> out;
+        std::vector<std::size_t> prefix_at;
+        for (const Msg& m : msgs) {
+            prefix_at.push_back(out.size());
+            out.push_back(static_cast<std::uint8_t>(m.size() >> 8));
+            out.push_back(static_cast<std::uint8_t>(m.size() & 0xFF));
+            out.insert(out.end(), m.begin(), m.end());
+        }
+        if (pick(3) == 0) {  // wrong length prefix: zero, huge, or slightly off
+            const std::size_t at = prefix_at[pick(prefix_at.size())];
+            const std::uint64_t len = pick(4) == 0 ? 0 : pick(3) == 0 ? 0xFFFF : pick(64);
+            out[at] = static_cast<std::uint8_t>(len >> 8);
+            out[at + 1] = static_cast<std::uint8_t>(len & 0xFF);
+        }
+        if (pick(3) == 0) out.resize(1 + pick(out.size()));  // cut anywhere
+        return out;
+    }
+};
+
+// Every level's FIFO must still add up, and every order the builder tracks must be in
+// a book.
+void check_books(const BookBuilder& b) {
+    std::size_t resting = 0;
+    for (std::size_t i = 0; i < b.num_books(); ++i) {
+        const ob::OrderBook& bk = b.book(i);
+        std::size_t walked = 0;
+        for (const ob::Side side : {ob::Side::Buy, ob::Side::Sell})
+            bk.for_levels(side, bk.num_ticks(), [&](ob::Price p, std::uint64_t total) {
+                std::uint64_t sum = 0;
+                bk.for_orders(side, p, [&](ob::OrderId, ob::Qty q) { sum += q, ++walked; });
+                CHECK_EQ(sum, total);
+            });
+        CHECK_EQ(walked, bk.resting_orders());
+        resting += walked;
+    }
+    CHECK(resting >= b.tracked_orders());
+}
+
+}  // namespace
+
+TEST(fuzz_reader_and_builder_on_malformed_input) {
+    std::mt19937_64 rng(0x17C4'5EEDull);
+    BookBuilder::Stats sum;
+    std::uint64_t truncated = 0;
+    for (int it = 0; it < 1500; ++it) {
+        const int before = tf::failures();
+        std::vector<std::uint8_t> in;
+        if (it % 50 == 0) {  // noise, larger than the Reader's buffer
+            in.resize(300'000);
+            for (auto& byte : in) byte = static_cast<std::uint8_t>(rng());
+        } else {
+            FeedGen gen{rng, {}, {}};
+            gen.build(50 + rng() % 250);
+            const std::uint64_t rate = it % 3 == 0 ? 0 : 1 + rng() % 15;  // % of messages hit
+            for (Msg& m : gen.msgs)
+                if (rng() % 100 < rate) gen.mutate(m);
+            if (it % 50 == 1)  // big skippable records, so later ones straddle a refill
+                for (int k = 0; k < 6; ++k)
+                    gen.msgs.insert(gen.msgs.begin() + static_cast<std::ptrdiff_t>(rng() % gen.msgs.size()),
+                                    Msg(40'000 + rng() % 25'535, std::uint8_t{'z'}));
+            in = gen.bytes();
+        }
+
+        BookBuilder::Config cfg;
+        cfg.symbols = {"AAPL", "MSFT"};
+        cfg.num_ticks = 1 << 14;
+        cfg.reserve_orders = 16;  // small, so the pool and id map grow
+        cfg.match_mode = it % 2 == 1;
+        BookBuilder b(cfg);
+        std::FILE* f = fmemopen(in.data(), in.size(), "rb");
+        Reader r(f);
+        MsgView m;
+        while (r.next(m)) {
+            // exact-size heap copy, so ASan catches a decoder reading past the message
+            const Msg exact(m.p, m.p + m.len);
+            b.apply({exact.data(), exact.size()});
+        }
+        b.finish();
+        std::fclose(f);
+
+        const auto& s = b.stats();
+        CHECK_EQ(s.msgs, r.count());
+        check_books(b);
+        truncated += r.truncated();
+        sum.malformed += s.malformed, sum.unknown_ref += s.unknown_ref;
+        sum.rest_rejected += s.rest_rejected, sum.qty_underflow += s.qty_underflow;
+        sum.subpenny_skipped += s.subpenny_skipped, sum.out_of_band += s.out_of_band;
+        sum.execs += s.execs, sum.cancels += s.cancels, sum.deletes += s.deletes;
+        sum.replaces += s.replaces, sum.hidden_trades += s.hidden_trades;
+        sum.m_exact += s.m_exact, sum.m_resyncs += s.m_resyncs;
+        if (tf::failures() != before) {
+            std::printf("    fuzz iteration %d\n", it);
+            break;
+        }
+    }
+    // the input must actually have reached these paths
+    CHECK(truncated > 0);
+    CHECK(sum.malformed > 0 && sum.unknown_ref > 0 && sum.rest_rejected > 0 && sum.qty_underflow > 0);
+    CHECK(sum.subpenny_skipped > 0 && sum.out_of_band > 0 && sum.hidden_trades > 0);
+    CHECK(sum.execs > 0 && sum.cancels > 0 && sum.deletes > 0 && sum.replaces > 0);
+    CHECK(sum.m_exact > 0 && sum.m_resyncs > 0);
 }
 
 int main() { return tf::run(); }
