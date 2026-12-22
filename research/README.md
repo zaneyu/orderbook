@@ -197,7 +197,8 @@ every stage unless `LOCKBOX_EVAL=1`, which only `eval_lockbox.sh` sets.
 - **NASDAQ book only, not the NBBO.** For AAPL, FB, NVDA and TSLA, the NASDAQ spread is
   wider than the consolidated one, so taker costs there are overstated. A router hitting
   the NBBO would pay less, but the one-tick names lose too, and they are unaffected.
-- **Fees.** $0.003/share is the top-tier NASDAQ taker fee. A cheaper venue would help at
+- **Fees.** $0.003/share is NASDAQ's base taker fee (no volume tier); its best published
+  taker tier was $0.0029 ([`mv/fees.json`](mv/fees.json)). A cheaper venue would help at
   the margin. The prior one-day study already showed the taker loses at zero fees.
 - **Execution.** The exit for the latency cases is taken from the book at exit time + L.
   Trigger exits are measured from the trigger time, so the hold is h − L. There is no
@@ -420,9 +421,10 @@ modelling needs queue position, so the outcome is bracketed:
 - The signals that do *not* trade through are exactly the ones where the price moved our
   way (+3 to +9 ticks). A resting order in a deep queue rarely fills in those cases. This
   is adverse selection made visible: fills arrive when the forecast was wrong.
-- The repo's `queue_sim` on the same day measures the missing piece: 65–86% P(any fill)
-  within 120 s for a 100-share order joining the best bid, falling with queue depth, with
-  median waits of 7–22 s, longer than the 1 s and 10 s horizons here. Even a perfect fill
+- The repo's `queue_sim` on the same day measures the missing piece: P(any fill) within
+  120 s for a 100-share order joining the best bid is about 84–86% up to roughly 800 shares
+  ahead and falls to 65% in the deepest decile. Median waits are 7–23 s, longer than the
+  1 s horizon here and, for deeper queues, the 10 s one. Even a perfect fill
   model would place maker P&L between the two brackets and, given those waits, nearer the
   traded-through column for short horizons.
 

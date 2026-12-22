@@ -50,8 +50,10 @@ back to back: the deep multi-level case, including the occupancy refresh per emp
 level. The `rest` loop is measured after a warmup pass so it's steady state, not
 first-touch page faults, and every loop carries a compiler barrier (`do_not_optimize`).
 
-**Tail latency** matters more than the mean in trading. Per-op percentiles, netting out
-the clock call (steady_clock, unpinned thread):
+**Tail latency** matters more than the mean in trading. Per-op percentiles (steady_clock,
+unpinned thread). The benchmark subtracts the median cost of an empty timed region, which
+reads 0 ns at this clock's ~42 ns tick (its mean is about 20 ns), so in practice nothing
+is subtracted:
 
 | op            | p50    | p99    | p99.9  | note |
 |---------------|--------|--------|--------|------|
@@ -67,6 +69,45 @@ forces the bitmap best-refresh — and it's *faster* than the dense case, which 
 tail (µs) is OS scheduling, not the algorithm — the hot path allocates nothing, so there
 are no malloc/rehash spikes. Characterising the true far tail needs core isolation + a
 cycle counter; the benchmark is honest that it doesn't do that.
+
+The `cancel` mean in the first table (79 ns) is below the median here (125 ns) because the
+bulk loop lets the CPU overlap consecutive, independent cancels, and timing each one
+restricts that. In a separate run on identical books, a pipeline barrier between cancels,
+with no clock calls, raised the bulk figure from about 89 ns to about 300 ns.
+
+### Per-message latency on real flow
+
+`./itch_replay --latency` times each book message of a real day as it is applied:
+
+```bash
+make tools
+gunzip -c 12302019.NASDAQ_ITCH50.gz | ./itch_replay --latency -
+```
+
+These are **not clean numbers**. The machine (Apple M1 Pro, 10 cores, macOS, Apple clang 17,
+`make tools` flags) was running other work, with a 1-minute load average of 4.6 to 6.9 and a
+15-minute one near 12. Each cell is the range over three runs on
+`12302019.NASDAQ_ITCH50.gz`, in ns:
+
+| message          | count     | mean    | p50     | p99         | p99.9       |
+|------------------|----------:|--------:|--------:|------------:|------------:|
+| add              | 5,347,244 | 240–264 | 208     | 667–2,916   | 4,208–4,416 |
+| execute          |   311,513 | 305–348 | 167–208 | 1,417–3,250 | 4,583–4,834 |
+| cancel (partial) |   140,497 | 114–135 | 42      | 708–834     | 3,875–4,375 |
+| delete           | 5,117,624 | 230–267 | 84      | 1,166–3,208 | 4,500–4,791 |
+| replace          |   638,743 | 406–446 | 292–333 | 1,333–3,250 | 4,750–5,083 |
+
+The p99 moves by up to 4x between runs, so read the tails as an upper bound for this setup,
+not as a property of the engine.
+
+Each sample covers `BookBuilder::apply` for one message on one of the ten tracked books:
+decoding, the builder's order lookup (a `std::unordered_map`, which allocates on an add and
+frees on a delete) and the engine operation. It is not the engine alone, and it is not
+comparable with the synthetic figures above: the day's other messages are parsed between
+samples, so the book is often out of cache. The timer is included. Two back-to-back clock
+reads cost about 20 ns on average (p50 0, p99 42, at a ~42 ns tick), so small percentiles
+move in steps of one tick. A `replace` is a delete plus an add, counted only in its own
+row. The default replay path takes no timestamps per message.
 
 ## Operations
 
@@ -112,7 +153,7 @@ and reused ids, taker tags colliding with resting ids — and half the modifies 
 order's own price to exercise the in-place-decrease branch that uniform draws hit with
 p≈1/4096. 180,000 ops across three fixed seeds locally; CI adds a **run-varying seed**
 (printed on divergence for reproduction) so it explores a new trajectory every push.
-116 test cases across eight suites, plus the same differential treatment for the
+117 test cases across eight suites, plus the same differential treatment for the
 supporting data structures (including a hash-flood test that inverts the finalizer
 exactly the way an attacker would, and fails if the hash seed is ever dropped):
 
@@ -120,7 +161,8 @@ exactly the way an attacker would, and fails if the hash seed is ever dropped):
 - `test_occupancy`  — the best-pointer bitmap vs a brute-force `std::set`
 - `test_flat_id_map`— the flat hash map vs `std::unordered_map`
 - `test_alloc_audit`— the engine's allocation envelope (see above)
-- `test_itch`       — the ITCH parser / book builder / queue simulator (below)
+- `test_itch`       — the ITCH parser / book builder / queue simulator (below), and a
+  fixed-seed fuzz that feeds the parser and builder damaged messages, lengths and stream ends
 - `test_features`, `test_mm_sim`, `test_multi_venue` — the simulators behind the studies
 
 ```bash
@@ -196,24 +238,33 @@ the stated one-sided assumption (our order changes nobody's behaviour) is the st
 one for this kind of study.
 
 ```bash
-gunzip -c day.gz | ./queue_sim --every 15 --horizon 120 --qty 100 --csv trials.csv -
+make tools
+gunzip -c 12302019.NASDAQ_ITCH50.gz | ./queue_sim --every 15 --horizon 120 --qty 100 --csv trials.csv -
 ```
 
-Same day, 15,590 trials, 100-share phantoms, 120 s horizon — queue risk, measured:
+That command prints this table: 15,590 trials, 100-share phantoms, 120 s horizon, one row
+per decile of queue ahead at insertion. Time to first fill is the median over trials that
+got any fill.
 
-| queue ahead (sh) | P(any fill) | P(full fill) | P(traded through) | median t-to-fill |
-|------------------|-------------|--------------|-------------------|------------------|
-| 1–30             | 85.1%       | 83.9%        | 59.7%             | 9.2 s            |
-| 100–200          | 86.3%       | 84.6%        | 50.2%             | 7.3 s            |
-| 500–800          | 85.4%       | 84.2%        | 27.3%             | 8.3 s            |
-| 1,266–1,904      | 76.7%       | 75.8%        | 12.9%             | 14.5 s           |
-| 1,904–3,177      | 68.9%       | 67.9%        | 11.7%             | 20.1 s           |
-| 3,179–25,670     | 64.8%       | 64.2%        | 17.1%             | 22.0 s           |
+| decile | queue ahead (sh) | P(any fill) | P(full fill) | P(traded through) | median time to first fill |
+|-------:|------------------|------------:|-------------:|------------------:|--------------------------:|
+| 1      | 1–30             | 84.7%       | 83.4%        | 58.8%             | 9.3 s                     |
+| 2      | 30–100           | 83.5%       | 82.0%        | 52.7%             | 8.0 s                     |
+| 3      | 100–200          | 86.1%       | 84.4%        | 49.4%             | 7.7 s                     |
+| 4      | 200–300          | 85.8%       | 84.4%        | 43.0%             | 7.9 s                     |
+| 5      | 300–500          | 85.5%       | 84.3%        | 37.7%             | 7.1 s                     |
+| 6      | 500–800          | 85.3%       | 84.0%        | 26.4%             | 8.4 s                     |
+| 7      | 800–1,266        | 81.6%       | 80.8%        | 18.9%             | 10.2 s                    |
+| 8      | 1,266–1,904      | 76.7%       | 75.7%        | 12.6%             | 14.5 s                    |
+| 9      | 1,904–3,177      | 68.9%       | 67.9%        | 11.4%             | 20.1 s                    |
+| 10     | 3,179–25,670     | 64.7%       | 63.9%        | 16.2%             | 22.6 s                    |
 
-Exactly the shape a desk expects: fills get slower and rarer as the queue deepens, and
-thin levels are the ones that get swept (trade-through falls from ~60% to ~12% as depth
-grows). Event-order anomalies across all trials: 2 in 311k executions. Per-trial CSV
-out for your own analysis.
+The chance of a fill is about flat, 83.5% to 86.1%, up to roughly 800 shares ahead, then
+falls to 64.7% in the deepest decile. Time to first fill is not monotone: 7 to 9 s up to
+800 shares, rising to 23 s in the deepest. Thin levels are swept far more often:
+trade-through falls from 59% in the first decile to 11% in the ninth, then is 16% in the
+tenth. Event-order anomalies across all trials: 0. The command also writes a per-trial
+CSV.
 
 ## Research: does order-flow imbalance predict the next move?
 
@@ -251,7 +302,10 @@ latencies, with leave-one-day-out and walk-forward selection:
 - Naive quoting loses 0.76 ticks/share to adverse selection against 0.70 of spread +
   rebate.
 - Queue-imbalance and microprice filters reach a small positive edge only at ≤ 5 µs.
-- Nothing is net-positive out of sample at 50 µs.
+- At 50 µs one out-of-sample result is positive: choosing the spec by best net P&L gives
+  +$613/day leave-one-day-out (t = 1.08) and +$134/day walk-forward. That spec has a
+  negative edge (spread + rebate − adverse selection, −$378/day); the profit is inventory
+  drift, mostly in TSLA, not market making. Choosing by edge is negative in both tests.
 
 The frozen config then lost on both held-out days ([below](#held-out-results)).
 
@@ -363,6 +417,7 @@ itch/               itch.hpp          NASDAQ TotalView-ITCH 5.0 stream parser
                     multi_venue.hpp   k-way merged replay of several venues + combined book
                     mv_study.hpp      stale-quote / inverted-venue / clock measurements on it
 tools/              itch_replay.cpp   full-day replay: throughput + validation report
+                                      (--latency: per-message timing)
                     queue_sim.cpp     fill-probability study -> table + per-trial CSV
                     features.cpp      100 ms feature grid -> CSV for research/
                     mm_backtest.cpp   strategy grid over a day -> per-symbol P&L decomposition
@@ -372,7 +427,8 @@ tests/              test_orderbook.cpp   differential fuzz + unit scenarios
                     test_occupancy.cpp   bitmap vs brute force
                     test_flat_id_map.cpp map vs unordered_map
                     test_alloc_audit.cpp the engine's allocation envelope
-                    test_itch.cpp        parser / builder / match-mode / queue-sim scenarios
+                    test_itch.cpp        parser / builder / match-mode / queue-sim scenarios,
+                                         malformed-input fuzz
                     test_features.cpp    hand-computed OFI/MLOFI, touch flows, hidden fills,
                                          probes, QI triggers, grid no-look-ahead
                     test_mm_sim.cpp      queue fills, latency, priority, accounting, vs QueueSim
