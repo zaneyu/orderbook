@@ -7,8 +7,11 @@
 //   ./itch_replay day.itch                 (uncompressed file)
 //   ./itch_replay --match-mode -           (also validate the matching path, see
 //                                           itch/book_builder.hpp)
+//   ./itch_replay --latency -              (also time each book message, by type)
 //
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -38,7 +41,7 @@ const char* kDefaultSymbols = "AAPL,MSFT,INTC,AMD,NVDA,TSLA,CSCO,QQQ,SPY,FB";
 
 void usage() {
     std::fprintf(stderr,
-                 "usage: itch_replay [--symbols A,B,C] [--match-mode] <file | ->\n"
+                 "usage: itch_replay [--symbols A,B,C] [--match-mode | --latency] <file | ->\n"
                  "  default symbols: %s\n",
                  kDefaultSymbols);
 }
@@ -47,17 +50,84 @@ double pct(std::uint64_t num, std::uint64_t den) {
     return den == 0 ? 0.0 : 100.0 * static_cast<double>(num) / static_cast<double>(den);
 }
 
+// ---- --latency: per-message time of BookBuilder::apply, by message type ------------
+using clk = std::chrono::steady_clock;
+
+std::uint32_t ns_between(clk::time_point a, clk::time_point b) {
+    return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count());
+}
+
+void latency_row(const char* name, std::vector<std::uint32_t>& ns) {
+    if (ns.empty()) return;
+    std::sort(ns.begin(), ns.end());
+    double sum = 0;
+    for (const auto v : ns) sum += v;
+    auto q = [&](double p) { return ns[static_cast<std::size_t>(p * (ns.size() - 1))]; };
+    std::printf("  %-8s %10zu %8.1f %6u %6u %7u\n", name, ns.size(), sum / ns.size(), q(0.50), q(0.99),
+                q(0.999));
+}
+
+struct Latency {
+    std::vector<std::uint32_t> add, exec, cancel, del, replace;
+
+    // Same loop as the default replay, with a clock read either side of each book
+    // message. A sample is kept only if the message was applied to a tracked book.
+    void replay(itch::Reader& reader, itch::BookBuilder& builder) {
+        const auto& s = builder.stats();
+        itch::MsgView m;
+        while (reader.next(m)) {
+            const std::uint64_t* applied = nullptr;
+            std::vector<std::uint32_t>* out = nullptr;
+            switch (m.type()) {
+                case 'A':
+                case 'F': applied = &s.adds, out = &add; break;
+                case 'E':
+                case 'C': applied = &s.execs, out = &exec; break;
+                case 'X': applied = &s.cancels, out = &cancel; break;
+                case 'D': applied = &s.deletes, out = &del; break;
+                case 'U': applied = &s.replaces, out = &replace; break;
+                default: builder.apply(m); continue;
+            }
+            const std::uint64_t before = *applied;
+            const auto a = clk::now();
+            builder.apply(m);
+            const auto b = clk::now();
+            if (*applied != before) out->push_back(ns_between(a, b));
+        }
+    }
+
+    void report() {
+        std::vector<std::uint32_t> empty(1'000'000);  // two clock reads with nothing between
+        for (auto& v : empty) {
+            const auto a = clk::now();
+            const auto b = clk::now();
+            v = ns_between(a, b);
+        }
+        std::printf("\nper-message latency (ns) of applying one message to a tracked book, timer included:\n");
+        std::printf("  %-8s %10s %8s %6s %6s %7s\n", "message", "count", "mean", "p50", "p99", "p99.9");
+        latency_row("add", add);
+        latency_row("execute", exec);
+        latency_row("cancel", cancel);
+        latency_row("delete", del);
+        latency_row("replace", replace);
+        latency_row("(timer)", empty);
+    }
+};
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const char* symbols = kDefaultSymbols;
     const char* path = nullptr;
     bool match_mode = false;
+    bool latency = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--symbols") == 0 && i + 1 < argc) {
             symbols = argv[++i];
         } else if (std::strcmp(argv[i], "--match-mode") == 0) {
             match_mode = true;
+        } else if (std::strcmp(argv[i], "--latency") == 0) {
+            latency = true;
         } else if (argv[i][0] == '-' && argv[i][1] != '\0') {
             usage();
             return 2;
@@ -65,7 +135,9 @@ int main(int argc, char** argv) {
             path = argv[i];
         }
     }
-    if (!path) {
+    // match mode buffers executions until the run ends, so their time would land on
+    // whichever message ends it
+    if (!path || (latency && match_mode)) {
         usage();
         return 2;
     }
@@ -82,9 +154,11 @@ int main(int argc, char** argv) {
     itch::BookBuilder builder(std::move(cfg));
     itch::Reader reader(f);
 
+    Latency lat;
     const auto t0 = std::chrono::steady_clock::now();
     itch::MsgView m;
-    while (reader.next(m)) builder.apply(m);
+    if (latency) lat.replay(reader, builder);
+    else while (reader.next(m)) builder.apply(m);
     builder.finish();
     const auto t1 = std::chrono::steady_clock::now();
     const double secs = std::chrono::duration<double>(t1 - t0).count();
@@ -172,6 +246,8 @@ int main(int argc, char** argv) {
             std::printf(" last book %.2f / %.2f", b.best_bid() / 100.0, b.best_ask() / 100.0);
         std::printf("\n");
     }
+
+    if (latency) lat.report();
 
     if (f != stdin) std::fclose(f);
     return 0;
