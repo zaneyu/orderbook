@@ -676,6 +676,9 @@ public:
         const Market& m = v.mkt;
         if (!m.two_sided || m.ask <= m.bid) return q;
         if (m.ask - m.bid > p_.max_spread) return q;
+        // Known limitation: the time conditions (from/to, tox_ns) are only looked at when
+        // decide() runs, i.e. on an L1 or own-order change, not when the time passes.
+        // Kept as is; published results depend on it (research/MM_README.md, Caveats).
         if (v.ts < p_.t_from || v.ts >= p_.t_to) return q;
         const double fair = m.micro - p_.skew * static_cast<double>(v.inv) / v.qty;
         for (int s = 0; s < 2; ++s) {

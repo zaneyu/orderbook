@@ -234,6 +234,14 @@ per latency; the 50 µs row is the claim. Expectation from the dev days: net abo
 - Five days. Per-day SDs are large relative to the means. The negative conclusion rests
   mostly on adverse selection, which is consistent on every day (naive edge is negative
   on all 5 days at every latency), not on net P&L.
+- A strategy is re-evaluated only when its book's L1 or its own order state changes.
+  `tox_ms` expiry and the `from` / `to` window depend on time alone, so nothing happens at
+  the moment they pass: a quote withdrawn by `tox_ms` stays withdrawn until the next such
+  change, an order can stay working after `to`, and quoting can start after `from`. This
+  affects the specs in `mm_grid.txt` that use those options, including the F5 toxicity
+  family; the size of the effect has not been measured. The frozen `mp_e0.5` and the naive
+  baseline use none of them, so the lockbox numbers are unaffected. The simulator is left
+  as is so the published results stay reproducible.
 - NASDAQ book only. Fills on other venues are invisible, and wide-name spreads are not
   NBBO spreads.
 - The one-sided model strains at naive participation rates (5–22% of NASDAQ executed
